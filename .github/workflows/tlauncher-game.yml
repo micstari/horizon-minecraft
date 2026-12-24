@@ -1,0 +1,70 @@
+name: tlauncher game build
+# One-off, not for main: builds the game (horizon-official, shipped as horizon-client) with the TLauncher
+# changes for each platform, for `horizon-launcher import-build` over an installed official Nightly.
+on:
+  push:
+    branches: [tlauncher-game]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-22.04, archive: tar }
+          - { name: windows-x64, os: windows-latest, exe: .exe, rustflags: -C target-feature=+crt-static, archive: zip }
+          - { name: macos-arm64, os: macos-15, mac: true, archive: zip }
+          - { name: macos-x64, os: macos-15, mac: true, target: x86_64-apple-darwin, archive: zip }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    env:
+      RUSTFLAGS: ${{ matrix.rustflags }}
+      BIN: ${{ matrix.target && format('target/{0}/release', matrix.target) || 'target/release' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Room on the disk
+        if: runner.os == 'Linux'
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: rust
+        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+          targets: ${{ matrix.target }}
+      - name: ALSA and udev headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev
+      - name: Build the game
+        run: cargo build --release --locked ${{ matrix.target && format('--target {0}', matrix.target) || '' }} -p horizon-official --bin horizon-official
+      - name: Package
+        run: |
+          set -euo pipefail
+          mkdir -p "dist/horizon-client-tlauncher-${{ matrix.name }}"
+          out="dist/horizon-client-tlauncher-${{ matrix.name }}/horizon-client${{ matrix.exe }}"
+          cp "$BIN/horizon-official${{ matrix.exe }}" "$out"
+          if [[ "${{ matrix.mac }}" == true ]]; then
+            codesign --force --sign - --identifier dev.horizon.client "$out"
+            codesign --verify --strict "$out"
+          fi
+          "$out" --help | grep -q -- '--resources' || [[ "${{ matrix.target }}" != "" ]]
+          cd dist
+          if [[ "${{ matrix.archive }}" == tar ]]; then
+            tar czf "horizon-client-tlauncher-${{ matrix.name }}.tar.gz" "horizon-client-tlauncher-${{ matrix.name }}"
+          elif [[ "$RUNNER_OS" == Windows ]]; then
+            7z a -tzip "horizon-client-tlauncher-${{ matrix.name }}.zip" "horizon-client-tlauncher-${{ matrix.name }}" > /dev/null
+          else
+            ditto -c -k --norsrc --noextattr --noqtn --keepParent "horizon-client-tlauncher-${{ matrix.name }}" "horizon-client-tlauncher-${{ matrix.name }}.zip"
+          fi
+          ls -l
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: horizon-client-tlauncher-${{ matrix.name }}
+          path: dist/horizon-client-tlauncher-${{ matrix.name }}.*
+          if-no-files-found: error
+          retention-days: 7
