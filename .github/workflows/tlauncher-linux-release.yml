@@ -1,0 +1,113 @@
+name: tlauncher linux release
+# One-off, not for main: the Linux launcher and the Linux game program (horizon-official as
+# horizon-client, for `horizon-launcher import-build`) built side by side, then a GitHub release.
+on:
+  push:
+    branches: [tlauncher-release]
+permissions:
+  contents: read
+jobs:
+  launcher:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: launcher
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: stable
+      - name: Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libfontconfig-dev libvulkan-dev libasound2-dev libudev-dev patchelf
+      - name: Build
+        run: cargo build --release --locked
+      - name: Package
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          mkdir -p out dist
+          ../packaging/linux/appimage.sh target/release/horizon-launcher "$version" out
+          cp target/release/horizon-launcher dist/
+          (cd dist && tar czf ../out/horizon-launcher-linux-x86_64.tar.gz horizon-launcher)
+          ./target/release/horizon-launcher account --help | grep -q tlauncher
+          ls -l out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: launcher
+          path: launcher/out/*
+          retention-days: 7
+  game:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Room on the disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: rust
+        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+      - name: ALSA and udev headers
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev
+      - name: Build the game
+        run: cargo build --release --locked -p horizon-official --bin horizon-official
+      - name: Package
+        run: |
+          set -euo pipefail
+          d=dist/horizon-client-tlauncher-linux-x86_64
+          mkdir -p "$d"
+          cp target/release/horizon-official "$d/horizon-client"
+          "$d/horizon-client" --help | grep -q -- '--resources'
+          (cd dist && tar czf horizon-client-tlauncher-linux-x86_64.tar.gz horizon-client-tlauncher-linux-x86_64)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: game
+          path: dist/horizon-client-tlauncher-linux-x86_64.tar.gz
+          retention-days: 7
+  release:
+    needs: [launcher, game]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: up
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd up && sha256sum * > SHA256SUMS && ls -l && cat SHA256SUMS
+          tag="tlauncher-linux-$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
+          cat > notes.md <<'NOTES'
+          Unofficial Linux build of the Horizon launcher with TLauncher accounts.
+
+          - **TLauncher sign-in** (Settings → Account), one account per launcher (Microsoft or TLauncher; sign out to switch).
+          - In game a TLauncher account plays under its own name. For its own **UUID** (worlds copied from TLauncher keep their player, pets and advancements), also install the game program below.
+          - **Import worlds** from TLauncher saves or backups (Home → Worlds).
+          - The launcher **never updates itself** (the official one has no TLauncher sign-in); `HORIZON_LAUNCHER_SELF_UPDATE=1` turns it back on.
+
+          ## Install
+          1. Download `horizon-launcher-linux-x86_64.AppImage` (or the `.tar.gz`) and run it.
+          2. Sign in with TLauncher and let it install the newest Horizon version.
+          3. Download `horizon-client-tlauncher-linux-x86_64.tar.gz`, unpack it, and run once:
+             `horizon-launcher import-build <path>/horizon-client --trust-unsigned`
+
+          Unsigned; no Microsoft sign-in in this build (needs Horizon's own app ID); TLauncher accounts can't join online-mode servers.
+          NOTES
+          gh release create "$tag" ./* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Horizon launcher with TLauncher accounts (Linux, $(date -u +%Y-%m-%d))" --notes-file notes.md
