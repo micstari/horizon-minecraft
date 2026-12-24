@@ -32,8 +32,28 @@ struct Mock {
     join_refused: bool,
     /// Rejects this `Authorization` header with 401 on `mcstore` / `profile`.
     reject_token: Option<String>,
+    /// TLauncher: its refresh refuses the token (200 with an error, as TLauncher answers).
+    tl_refresh_refused: bool,
+    /// TLauncher: its refresh closes the connection without an answer.
+    tl_refresh_dropped: bool,
+    /// TLauncher: its refresh answers for another profile.
+    tl_other_profile: bool,
+    /// TLauncher tokens handed out so far.
+    tl_tokens: usize,
     /// Every request: method, path and body.
     log: Vec<(String, String, String)>,
+}
+
+/// The TLauncher profile the mock signs in, as TLauncher sends it (dashed).
+const TL_UUID: &str = "0123456789abcdef0123456789abcdef";
+
+fn tl_signed_in(mock: &mut Mock, id: &str) -> (u16, String) {
+    mock.tl_tokens += 1;
+    reply(
+        200,
+        json!({"accessToken": format!("tl-access-{}", mock.tl_tokens), "clientToken": "tl-client",
+            "selectedProfile": {"id": id, "name": "Player"}}),
+    )
 }
 
 fn reply(status: u16, body: Value) -> (u16, String) {
@@ -177,6 +197,45 @@ fn route(mock: &mut Mock, method: &str, path: &str, auth: &str, body: &str) -> (
             );
             (204, String::new())
         }
+        ("POST", "/tl/authenticate") => {
+            let v: Value = serde_json::from_str(body).unwrap();
+            assert_eq!(v["agent"]["name"], "Minecraft");
+            assert_eq!(v["username"], "Player");
+            assert!(v["clientToken"].as_str().is_some_and(|c| c.len() == 32));
+            if v["password"] != "secret" {
+                return reply(
+                    200,
+                    json!({"error": "ForbiddenOperationException", "errorMessage": "Invalid credentials."}),
+                );
+            }
+            tl_signed_in(mock, "01234567-89ab-CDEF-0123-456789abcdef")
+        }
+        ("POST", "/tl/refresh") => {
+            let v: Value = serde_json::from_str(body).unwrap();
+            assert!(
+                v.get("password").is_none(),
+                "a refresh never sends the password"
+            );
+            assert_eq!(v["clientToken"], "tl-client");
+            assert!(v["accessToken"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("tl-access-")));
+            if mock.tl_refresh_dropped {
+                return (0, String::new());
+            }
+            if mock.tl_refresh_refused {
+                return reply(
+                    200,
+                    json!({"error": "ForbiddenOperationException", "errorMessage": "Invalid token."}),
+                );
+            }
+            let id = if mock.tl_other_profile {
+                "fedcba9876543210fedcba9876543210"
+            } else {
+                TL_UUID
+            };
+            tl_signed_in(mock, id)
+        }
         _ => reply(404, json!({"error": "NotFound"})),
     }
 }
@@ -241,6 +300,8 @@ fn serve(mock: Arc<Mutex<Mock>>) -> Endpoints {
         xbox_user: format!("{base}/xbl"),
         xsts: format!("{base}/xsts"),
         minecraft: format!("{base}/mc"),
+        tlauncher: format!("{base}/tl"),
+        tlauncher_textures: format!("{base}/tl"),
     }
 }
 
@@ -268,6 +329,7 @@ fn the_whole_chain() {
     assert_eq!(
         account,
         Account {
+            provider: Provider::Microsoft,
             uuid: UUID.into(),
             name: "Notch".into(),
             skin: Some((
@@ -349,6 +411,7 @@ fn login_with_xbox_signs_in_when_launcher_login_refuses() {
 
 fn notch() -> Account {
     Account {
+        provider: Provider::Microsoft,
         uuid: UUID.into(),
         name: "Notch".into(),
         skin: None,
@@ -359,6 +422,7 @@ fn notch() -> Account {
 /// A signed-in account's secrets: a token good for two hours, and the last ownership answer.
 fn secrets(token: &str, owns: bool) -> Secrets {
     Secrets {
+        provider: Provider::Microsoft,
         refresh_token: "ms-refresh-1".into(),
         sign_in_required: false,
         minecraft_token: token.into(),
@@ -378,6 +442,8 @@ fn offline() -> Endpoints {
         xbox_user: format!("http://127.0.0.1:{port}/xbl"),
         xsts: format!("http://127.0.0.1:{port}/xsts"),
         minecraft: format!("http://127.0.0.1:{port}/mc"),
+        tlauncher: format!("http://127.0.0.1:{port}/tl"),
+        tlauncher_textures: format!("http://127.0.0.1:{port}/tl"),
     }
 }
 
@@ -454,6 +520,7 @@ fn a_partner_whose_renewed_token_wont_save_is_said_so() {
     let store = MemoryStore::default();
     let mut accounts = signed_in(&store, &secrets("mc-token", true));
     let cal = Account {
+        provider: Provider::Microsoft,
         uuid: "c".into(),
         name: "Cal".into(),
         skin: None,
@@ -501,6 +568,7 @@ fn splitscreen_gets_the_other_accounts_that_still_hold() {
     let store = MemoryStore::default();
     let mut accounts = signed_in(&store, &secrets("mc-token", true));
     let other = |name: &str, uuid: &str| Account {
+        provider: Provider::Microsoft,
         uuid: uuid.into(),
         name: name.into(),
         skin: None,
@@ -581,6 +649,7 @@ fn splitscreen_never_hands_over_an_account_sent_back_to_sign_in() {
         ..secrets("other-profile-token", true)
     };
     let eve = Account {
+        provider: Provider::Microsoft,
         uuid: "e".into(),
         name: "Eve".into(),
         skin: None,
@@ -772,6 +841,7 @@ fn any_owner_opens_the_gate_and_the_one_who_plays_brings_the_session() {
     let mut accounts = signed_in(&store, &secrets("mc-token", true));
     // A second account, no longer in the keychain, plays.
     accounts.accounts.push(Account {
+        provider: Provider::Microsoft,
         uuid: "other".into(),
         name: "Alex".into(),
         skin: None,
@@ -821,6 +891,7 @@ fn the_game_plays_only_as_an_account_that_owns_it() {
     assert_eq!(accounts.selected.as_deref(), Some(UUID));
     // Another account plays: Notch owning the game doesn't let it play under a name of its own.
     accounts.accounts.push(Account {
+        provider: Provider::Microsoft,
         uuid: "other".into(),
         name: "Alex".into(),
         skin: None,
@@ -876,6 +947,7 @@ fn the_owner_gate_trusts_this_launch_when_the_save_fails() {
         )
         .unwrap();
     accounts.accounts.push(Account {
+        provider: Provider::Microsoft,
         uuid: "other".into(),
         name: "Alex".into(),
         skin: None,
@@ -1009,12 +1081,14 @@ fn accounts_keep_secrets_in_the_store_only() {
     let store = MemoryStore::default();
     let mut accounts = Accounts::default();
     let account = Account {
+        provider: Provider::Microsoft,
         uuid: UUID.into(),
         name: "Notch".into(),
         skin: None,
         cape: None,
     };
     let secrets = Secrets {
+        provider: Provider::Microsoft,
         refresh_token: "r".into(),
         sign_in_required: false,
         minecraft_token: "mc-secret".into(),
@@ -1459,6 +1533,7 @@ fn has_owner_asks_the_selected_account_first() {
         .add(
             &store,
             Account {
+                provider: Provider::Microsoft,
                 uuid: "other".into(),
                 name: "Other".into(),
                 skin: None,
@@ -1676,12 +1751,14 @@ fn only_the_typed_macos_removed_executable_failure_gets_the_restart_message() {
 fn session_files_are_private_and_complete() {
     let dir = std::env::temp_dir().join(format!("horizon-launcher-session-{}", std::process::id()));
     let account = Account {
+        provider: Provider::Microsoft,
         uuid: UUID.into(),
         name: "Notch".into(),
         skin: None,
         cape: None,
     };
     let secrets = Secrets {
+        provider: Provider::Microsoft,
         refresh_token: "r".into(),
         sign_in_required: false,
         minecraft_token: "mc-token".into(),
@@ -1731,6 +1808,7 @@ fn client_id_is_configuration() {
 fn play_as_picks_a_signed_in_account() {
     let mut a = Accounts {
         accounts: vec![Account {
+            provider: Provider::Microsoft,
             uuid: "abc".into(),
             name: "Ludo".into(),
             skin: None,
@@ -3299,6 +3377,7 @@ fn a_launch_as_another_account_leaves_the_selected_one() {
     let mut accounts = signed_in(&store, &secrets("mc-token", true));
     let alex = "0f22b7ed5e3d4a2c9bfe2f6f8f1f6a01";
     accounts.accounts.push(Account {
+        provider: Provider::Microsoft,
         uuid: alex.into(),
         name: "Alex".into(),
         skin: None,
@@ -3336,6 +3415,8 @@ fn splitscreen_stops_renewing_other_accounts_once_out_of_time() {
         xbox_user: url.clone(),
         xsts: url.clone(),
         minecraft: url,
+        tlauncher: "http://127.0.0.1:9/tl".into(),
+        tlauncher_textures: "http://127.0.0.1:9/tl".into(),
     };
     let store = MemoryStore::default();
     let mut accounts = signed_in(&store, &secrets("mc-token", true));
@@ -3344,6 +3425,7 @@ fn splitscreen_stops_renewing_other_accounts_once_out_of_time() {
         ..secrets("old", true)
     };
     let cal = Account {
+        provider: Provider::Microsoft,
         uuid: "c".into(),
         name: "Cal".into(),
         skin: None,
@@ -3419,6 +3501,7 @@ fn a_launch_saving_late_keeps_sign_ins_and_outs_made_meanwhile() {
     let _ = std::fs::remove_dir_all(&dir);
     let file = dir.join("accounts.json");
     let other = |uuid: &str, name: &str| Account {
+        provider: Provider::Microsoft,
         uuid: uuid.into(),
         name: name.into(),
         skin: None,
@@ -4165,12 +4248,14 @@ fn unexpired_token_returning_401_is_refreshed_and_retried() {
         m.reject_token = Some("Bearer stale-token".into());
     });
     let account = Account {
+        provider: Provider::Microsoft,
         uuid: UUID.into(),
         name: "Notch".into(),
         skin: None,
         cape: None,
     };
     let secrets = Secrets {
+        provider: Provider::Microsoft,
         refresh_token: "ms-refresh-1".into(),
         sign_in_required: false,
         minecraft_token: "stale-token".into(),
@@ -4194,4 +4279,267 @@ fn unexpired_token_returning_401_is_refreshed_and_retried() {
             .count(),
         2
     );
+}
+
+// ----- TLauncher accounts ------------------------------------------------------------------------
+
+fn tl_player() -> Account {
+    Account {
+        provider: Provider::Tlauncher,
+        uuid: TL_UUID.into(),
+        name: "Player".into(),
+        skin: None,
+        cape: None,
+    }
+}
+
+/// A TLauncher sign-in's secrets, its token good until `expires_at`.
+fn tl_secrets(expires_at: u64) -> Secrets {
+    Secrets {
+        provider: Provider::Tlauncher,
+        refresh_token: "tl-client".into(),
+        sign_in_required: false,
+        minecraft_token: "tl-access-1".into(),
+        minecraft_expires_at: expires_at,
+        xuid: None,
+        owns: true,
+        owns_checked_at: now(),
+    }
+}
+
+/// The paths of the requests that went anywhere but TLauncher.
+fn not_tlauncher(m: &Arc<Mutex<Mock>>) -> Vec<String> {
+    let log = &m.lock().unwrap().log;
+    log.iter()
+        .map(|(_, p, _)| p.clone())
+        .filter(|p| !p.starts_with("/tl/"))
+        .collect()
+}
+
+#[test]
+fn a_tlauncher_sign_in_is_refused_on_a_200_error_and_renews_without_the_password() {
+    let (m, ep) = mock(|_| {});
+    assert_eq!(
+        tlauncher::authenticate(&ep, "Player", "wrong").unwrap_err(),
+        tlauncher::REFUSED
+    );
+    let (account, secrets) = tlauncher::authenticate(&ep, " Player ", "secret").unwrap();
+    assert_eq!(account, tl_player());
+    assert_eq!(account.key(), format!("tl{TL_UUID}"));
+    assert_eq!(secrets.minecraft_token, "tl-access-1");
+    assert!(!format!("{secrets:?}").contains("tl-access"));
+    // A day later the token has run out: renewed with the client token, no password.
+    let expired = Secrets {
+        minecraft_expires_at: now() - 1,
+        ..secrets
+    };
+    let Check::Owns(renewed, kept) = check_with(&ep, None, &account, expired, false, &|_| {})
+    else {
+        panic!("a renewed TLauncher sign-in owns");
+    };
+    assert_eq!(renewed.uuid, TL_UUID);
+    assert_eq!(kept.minecraft_token, "tl-access-2");
+    assert!(kept.minecraft_expires_at > now() + 23 * 3600);
+    assert_eq!(not_tlauncher(&m), Vec::<String>::new());
+}
+
+#[test]
+fn a_live_tlauncher_token_owns_the_game_without_any_request() {
+    let (m, ep) = mock(|_| {});
+    let secrets = tl_secrets(now() + 3600);
+    assert!(matches!(
+        check_with(&ep, None, &tl_player(), secrets, false, &|_| {}),
+        Check::Owns(..)
+    ));
+    assert!(m.lock().unwrap().log.is_empty());
+}
+
+#[test]
+fn a_tlauncher_refusal_or_another_profile_ends_the_sign_in() {
+    for (refused, other, said) in [
+        (true, false, tlauncher::REFUSED),
+        (false, true, tlauncher::CHANGED),
+    ] {
+        let (_, ep) = mock(|m| {
+            m.tl_refresh_refused = refused;
+            m.tl_other_profile = other;
+        });
+        let Check::NoAnswer(why, kept) =
+            check_with(&ep, None, &tl_player(), tl_secrets(0), false, &|_| {})
+        else {
+            panic!("no sign-in");
+        };
+        assert_eq!(why, said);
+        assert!(kept.sign_in_required);
+        // Asked again, it says so without asking TLauncher.
+        let status = session::Status::from_secrets(Some(&kept));
+        assert_eq!(status.state, session::State::SignInRequired);
+        assert_eq!(status.message, "Sign in again in the launcher.");
+    }
+}
+
+#[test]
+fn an_unreachable_tlauncher_keeps_the_account_playing_but_downloads_nothing() {
+    for ep in [offline(), mock(|m| m.tl_refresh_dropped = true).1] {
+        let expired = tl_secrets(now() - 1);
+        let Check::Trusted(kept, secrets) =
+            check_with(&ep, None, &tl_player(), expired, false, &|_| {})
+        else {
+            panic!("kept playing");
+        };
+        assert_eq!(kept, tl_player());
+        assert!(!secrets.sign_in_required);
+    }
+    // Play starts on it; no download owner without a current answer.
+    let store = MemoryStore::default();
+    let mut accounts = Accounts::default();
+    accounts
+        .add(&store, tl_player(), &tl_secrets(now() - 1))
+        .unwrap();
+    let pass = launch_fresh(&offline(), None, &store, &mut accounts).unwrap();
+    assert!(pass.session.is_some());
+    assert!(pass.owner.is_none());
+}
+
+#[test]
+fn a_tlauncher_account_alone_passes_the_gate_and_authorizes_downloads_without_microsoft() {
+    let (m, ep) = mock(|_| {});
+    let store = MemoryStore::default();
+    let mut accounts = Accounts::default();
+    accounts
+        .add(&store, tl_player(), &tl_secrets(now() + 7200))
+        .unwrap();
+    let pass = launch(&ep, None, &store, &mut accounts).unwrap();
+    assert_eq!(pass.session.map(|(a, _)| a), Some(tl_player()));
+    // Trusted at Play (a fresh answer); a download asks afresh and owns at once.
+    let pass = launch_fresh(&ep, None, &store, &mut accounts).unwrap();
+    assert_eq!(pass.owner.map(|(a, _)| a), Some(tl_player()));
+    let pass = launch_for_game(&ep, None, &store, &mut accounts).unwrap();
+    assert!(pass.session.is_some());
+    assert!(m.lock().unwrap().log.is_empty(), "no request at all");
+}
+
+#[test]
+fn a_tlauncher_session_file_carries_no_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_session_file(dir.path(), &tl_player(), &tl_secrets(now() + 60)).unwrap();
+    let body: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(
+        body,
+        json!({"name": "Player", "uuid": TL_UUID, "user_type": "tlauncher"})
+    );
+    // Microsoft's still has its token.
+    let path = write_session_file(dir.path(), &notch(), &secrets("mc-token", true)).unwrap();
+    let body: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(body["access_token"], "mc-token");
+}
+
+#[test]
+fn a_tlauncher_and_a_microsoft_account_of_one_uuid_keep_apart() {
+    let store = MemoryStore::default();
+    let mut accounts = Accounts::default();
+    let tl = Account {
+        uuid: UUID.into(),
+        ..tl_player()
+    };
+    accounts
+        .add(&store, notch(), &secrets("mc-token", true))
+        .unwrap();
+    accounts
+        .add(&store, tl.clone(), &tl_secrets(now() + 60))
+        .unwrap();
+    assert_eq!(accounts.accounts.len(), 2);
+    assert_eq!(accounts.selected(), Some(&tl));
+    accounts.play_as(UUID).unwrap();
+    assert_eq!(accounts.selected(), Some(&notch()));
+    accounts.play_as(&tl.key()).unwrap();
+    assert_eq!(accounts.selected(), Some(&tl));
+    accounts.remove(&store, UUID).unwrap();
+    assert_eq!(accounts.accounts, [tl.clone()]);
+    assert_eq!(
+        secrets_in(&store, &tl.key()).map(|s| s.minecraft_token),
+        Some("tl-access-1".into())
+    );
+    assert!(secrets_in(&store, UUID).is_none());
+}
+
+#[test]
+fn accounts_saved_before_tlauncher_read_as_microsoft() {
+    let old: Accounts = serde_json::from_str(&format!(
+        r#"{{"accounts":[{{"uuid":"{UUID}","name":"Notch"}}],"selected":"{UUID}"}}"#
+    ))
+    .unwrap();
+    assert_eq!(old.selected(), Some(&notch()));
+    let kept: Secrets = serde_json::from_str(
+        r#"{"refresh_token":"r","minecraft_token":"t","minecraft_expires_at":1}"#,
+    )
+    .unwrap();
+    assert_eq!(kept.provider, Provider::Microsoft);
+}
+
+#[test]
+fn java_instances_never_play_as_a_tlauncher_account() {
+    let store = MemoryStore::default();
+    let mut accounts = Accounts::default();
+    accounts
+        .add(&store, tl_player(), &tl_secrets(now() + 7200))
+        .unwrap();
+    let (_, ep) = mock(|_| {});
+    assert_eq!(
+        java_player_with(&ep, None, &store, &mut accounts).unwrap_err(),
+        JAVA_NEEDS_MICROSOFT
+    );
+    // With a Microsoft owner beside it, that one plays, though TLauncher is selected.
+    accounts
+        .add(&store, notch(), &secrets("mc-token", true))
+        .unwrap();
+    accounts.play_as(&tl_player().key()).unwrap();
+    let player = java_player_with(&ep, Some("test-client"), &store, &mut accounts).unwrap();
+    assert_eq!(player.uuid, UUID);
+}
+
+#[test]
+fn a_tlauncher_account_never_asks_mojangs_session_server() {
+    let (m, ep) = mock(|_| {});
+    let store = MemoryStore::default();
+    let mut accounts = Accounts::default();
+    accounts
+        .add(&store, tl_player(), &tl_secrets(now() + 7200))
+        .unwrap();
+    let session = ep.minecraft.replace("/mc", "/session");
+    assert_eq!(
+        session::join_server_with(
+            &ep,
+            &session,
+            None,
+            &store,
+            &tl_player(),
+            &nowhere(),
+            "svc-42"
+        )
+        .unwrap_err(),
+        tlauncher::NO_ONLINE_MODE
+    );
+    assert!(m.lock().unwrap().log.is_empty());
+}
+
+#[test]
+fn a_tlauncher_sign_in_is_kept_under_its_key_and_selected() {
+    let (_, ep) = mock(|_| {});
+    let store: &'static MemoryStore = Box::leak(Box::default());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("accounts.json");
+    let sign_in =
+        SignIn::start_tlauncher_with(ep, "Player".into(), "secret".into(), store, path.clone());
+    let done = loop {
+        if let SignInState::Done(result) = sign_in.state() {
+            break result;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(done.unwrap(), tl_player());
+    let saved = Accounts::load_from(&path);
+    assert_eq!(saved.selected(), Some(&tl_player()));
+    assert!(secrets_in(store, &tl_player().key()).is_some_and(|s| s.owns));
+    assert!(saved.has_owner(store));
 }

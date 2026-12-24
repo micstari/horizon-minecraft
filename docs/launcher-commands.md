@@ -200,6 +200,14 @@ Sign in with a Microsoft account in your browser (device code). Play needs one t
 
 MCP: `account_sign_in`.
 
+## `horizon-launcher account tlauncher`
+
+Sign in with a TLauncher account (tlauncher.org): asks for its username, then its password without showing it. It plays singleplayer and LAN, never online-mode servers.
+
+    horizon-launcher account tlauncher
+
+MCP: none: it takes the account's password, which MCP calls never carry.
+
 ## `horizon-launcher account refresh`
 
 Renew an account's session now, even when its access token is still fresh.
@@ -658,6 +666,17 @@ Copy a world beside it, as "<name> (1)".
 - `--instance`
 
 MCP: `worlds_copy`.
+
+## `horizon-launcher worlds import`
+
+Import a world from outside the instance: a world folder (TLauncher's saves/<world>), or a zip of one (a TLauncher or Make Backup backup). The source is only read; the copy is named "<name> (1)" when the name is taken.
+
+    horizon-launcher worlds import <PATH>
+
+- `PATH`: The world folder or zip
+- `--instance`
+
+MCP: `worlds_import`.
 
 ## `horizon-launcher worlds delete`
 

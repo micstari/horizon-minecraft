@@ -446,3 +446,104 @@ fn a_level_dat_over_the_cap_is_not_read() {
     assert!(level_dat(&path).is_none());
     fs::remove_dir_all(home).unwrap();
 }
+
+/// A zip of `entries` (name, bytes), as TLauncher's and the game's backups lay them out.
+fn zip_of(path: &Path, entries: &[(&str, &[u8])]) {
+    let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
+    for (name, bytes) in entries {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+#[test]
+fn a_world_folder_is_imported_as_a_copy_beside_one_of_the_same_name() {
+    let outside = scratch("import-folder-from");
+    let home = scratch("import-folder-home");
+    // A TLauncher save: the world and the lock of a game that may still have it open.
+    let source = world(&outside, "Farm", vec![("LevelName", name("Farm"))]);
+    world(&home, "Farm", vec![("LevelName", name("Farm"))]);
+
+    // Not a world, nor a folder of exactly one.
+    let imported = import(&home, &outside).unwrap_err();
+    assert!(imported.contains("not a world"), "{imported}");
+    let imported = import(&home, &source).unwrap();
+
+    assert_eq!(imported.folder, "Farm (1)");
+    assert_eq!(imported.name, "Farm (1)");
+    assert_eq!(
+        fs::read(imported.path.join("region/r.0.0.mca")).unwrap(),
+        [7u8; 1000]
+    );
+    assert!(!imported.path.join(LOCK).exists());
+    // The source is as it was, lock and all.
+    assert_eq!(fs::read_to_string(source.join(LOCK)).unwrap(), "lock");
+    assert_eq!(find(&outside, "Farm").unwrap().name, "Farm");
+}
+
+#[test]
+fn a_backup_zip_is_imported_without_its_lock() {
+    let outside = scratch("import-zip-from");
+    let home = scratch("import-zip-home");
+    let level = fs::read(world(&outside, "W", vec![("LevelName", name("Base"))]).join("level.dat"))
+        .unwrap();
+    let zip = outside.join("2026-01-01_12-00-00_Base.zip");
+    zip_of(
+        &zip,
+        &[
+            ("Base/level.dat", &level),
+            ("Base/region/r.0.0.mca", &[7u8; 1000]),
+            ("Base/session.lock", b"lock"),
+            ("Base/playerdata/0123.dat", b"pets"),
+        ],
+    );
+    let before = fs::read(&zip).unwrap();
+
+    let imported = import(&home, &zip).unwrap();
+
+    assert_eq!(
+        (imported.folder.as_str(), imported.name.as_str()),
+        ("Base", "Base")
+    );
+    assert_eq!(
+        fs::read(imported.path.join("playerdata/0123.dat")).unwrap(),
+        b"pets"
+    );
+    assert!(!imported.path.join(LOCK).exists());
+    assert_eq!(fs::read(&zip).unwrap(), before);
+}
+
+#[test]
+fn a_zip_entry_outside_the_world_is_never_written() {
+    let outside = scratch("import-escape-from");
+    let home = scratch("import-escape-home");
+    let level = fs::read(world(&outside, "W", vec![]).join("level.dat")).unwrap();
+    let zip = outside.join("evil.zip");
+    zip_of(
+        &zip,
+        &[
+            ("level.dat", &level),
+            ("../evil", b"x"),
+            ("/abs", b"x"),
+            ("region/../../evil2", b"x"),
+        ],
+    );
+
+    let imported = import(&home, &zip).unwrap();
+
+    assert_eq!(imported.folder, "evil");
+    for escaped in ["evil", "evil2", "saves/evil2", "abs"] {
+        assert!(!home.join(escaped).exists(), "{escaped}");
+    }
+    assert!(!outside.join("evil").exists());
+    // An absolute name lands inside the world, if anywhere; a `..` one nowhere.
+    let mut names: Vec<_> = fs::read_dir(&imported.path)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names.retain(|n| n != "abs");
+    assert_eq!(names, ["level.dat"]);
+}

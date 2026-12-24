@@ -87,7 +87,7 @@ fn fetch_block_list() -> Option<HashSet<u128>> {
         .get(&url)
         .set(
             "Authorization",
-            &format!("Bearer {}", session.access_token()),
+            &format!("Bearer {}", session.access_token()?),
         )
         .call();
     let body = match answer {

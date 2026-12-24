@@ -3,6 +3,10 @@
 //! online-mode servers need: authlib's MinecraftServicesSessionService.joinServer
 //! through the services discovery document. The access token stays in this
 //! process's memory: it is never logged, printed or written anywhere.
+//!
+//! A TLauncher account (docs/tlauncher-accounts.md) comes as a sessionless session: who plays
+//! (name and UUID, for singleplayer and LAN) and no token. [`current`] leaves it out, so nothing
+//! that asks Mojang's or Microsoft's services ever runs for it; [`player`] has it.
 use std::{
     path::Path,
     sync::{Arc, Mutex, OnceLock, TryLockError},
@@ -14,12 +18,13 @@ pub const DEFAULT_DISCOVERY: &str = "https://discovery.minecraftservices.com/min
 /// A session file older than this is refused: it can't be replayed later.
 const MAX_SESSION_FILE_AGE: Duration = Duration::from_secs(120);
 
-/// A signed-in account (vanilla's User with type msa).
+/// A signed-in account (vanilla's User with type msa), or a TLauncher account's sessionless one.
 pub struct AuthSession {
     pub name: String,
     pub uuid: u128,
     pub xuid: Option<String>,
-    access_token: String,
+    /// None: sessionless (a TLauncher account), which no service may be asked for.
+    access_token: Option<String>,
 }
 impl std::fmt::Debug for AuthSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -46,14 +51,23 @@ impl AuthSession {
             name: name.to_owned(),
             uuid,
             xuid: None,
-            access_token: access_token.to_owned(),
+            access_token: Some(access_token.to_owned()),
         }
     }
 
-    pub fn access_token(&self) -> &str {
-        &self.access_token
+    /// The access token; none for a sessionless account.
+    pub fn access_token(&self) -> Option<&str> {
+        self.access_token.as_deref()
     }
-    /// The session file's JSON: {"name", "uuid", "access_token", "user_type": "msa", "xuid"}.
+
+    /// A TLauncher account's session: who plays, with no token for any service. It plays
+    /// singleplayer and offline-mode LAN only.
+    pub fn sessionless(&self) -> bool {
+        self.access_token.is_none()
+    }
+
+    /// The session file's JSON: {"name", "uuid", "access_token", "user_type": "msa", "xuid"}, or
+    /// a TLauncher account's {"name", "uuid", "user_type": "tlauncher"} with no token.
     pub fn parse(text: &str) -> Result<Self, String> {
         let v: serde_json::Value =
             serde_json::from_str(text).map_err(|_| "the session is not valid JSON")?;
@@ -65,6 +79,15 @@ impl AuthSession {
         let uuid = field("uuid")
             .and_then(parse_uuid)
             .ok_or("the session has no valid uuid")?;
+        if field("user_type") == Some("tlauncher") {
+            // Sessionless whatever else it says: a token here is never used.
+            return Ok(Self {
+                name: name.to_owned(),
+                uuid,
+                xuid: None,
+                access_token: None,
+            });
+        }
         let access_token = field("access_token")
             .filter(|t| !t.is_empty())
             .ok_or("the session has no access token")?;
@@ -75,7 +98,7 @@ impl AuthSession {
             name: name.to_owned(),
             uuid,
             xuid: field("xuid").map(str::to_owned),
-            access_token: access_token.to_owned(),
+            access_token: Some(access_token.to_owned()),
         })
     }
     /// Read the session file the launcher wrote and delete it at once. It
@@ -108,9 +131,12 @@ impl AuthSession {
     /// The access token's expiry (its JWT `exp`) has passed, or is a minute away: the session
     /// service would refuse it. A token that doesn't read as a JWT counts as good: the server
     /// says.
+    /// A sessionless account has nothing to expire.
     pub fn expired(&self) -> bool {
-        let exp = self
-            .access_token
+        let Some(token) = &self.access_token else {
+            return false;
+        };
+        let exp = token
             .split('.')
             .nth(1)
             .and_then(|p| crate::skins::base64_decode(&p.replace('-', "+").replace('_', "/")))
@@ -129,7 +155,13 @@ static CURRENT: OnceLock<Arc<AuthSession>> = OnceLock::new();
 pub fn set_current(session: AuthSession) {
     let _ = CURRENT.set(Arc::new(session));
 }
+/// The signed-in account with a session for the services (online-mode servers, chat keys,
+/// Realms, social, skins); none for a sessionless TLauncher account ([`player`] has it).
 pub fn current() -> Option<Arc<AuthSession>> {
+    CURRENT.get().filter(|s| !s.sessionless()).cloned()
+}
+/// The account this game plays as, sessionless or not: whose UUID singleplayer worlds use.
+pub fn player() -> Option<Arc<AuthSession>> {
     CURRENT.get().cloned()
 }
 
@@ -383,6 +415,9 @@ pub fn endpoint(doc: &serde_json::Value, service: &str, name: &str) -> Option<St
 /// to no actions, as vanilla does. Blocks: call it off the main thread.
 pub fn fetch_account_status(session: &AuthSession) -> crate::ban_notice::AccountStatus {
     use crate::ban_notice::{AccountStatus, parse_profile_actions, parse_properties};
+    let Some(token) = session.access_token() else {
+        return AccountStatus::default();
+    };
     let Ok(doc) = discovery() else {
         return AccountStatus::default();
     };
@@ -390,7 +425,7 @@ pub fn fetch_account_status(session: &AuthSession) -> crate::ban_notice::Account
         .and_then(|url| {
             agent()
                 .get(&url)
-                .set("Authorization", &format!("Bearer {}", session.access_token))
+                .set("Authorization", &format!("Bearer {token}"))
                 .call()
                 .ok()?
                 .into_string()
@@ -419,7 +454,7 @@ pub fn fetch_account_status(session: &AuthSession) -> crate::ban_notice::Account
 /// The JoinMinecraftServerRequest body; `selectedProfile` is the undashed UUID.
 pub fn join_request(session: &AuthSession, server_hash: &str) -> String {
     serde_json::json!({
-        "accessToken": session.access_token,
+        "accessToken": session.access_token(),
         "selectedProfile": format!("{:032x}", session.uuid),
         "serverId": server_hash,
     })
@@ -446,6 +481,10 @@ fn with_one_retry(
 /// account is joining the server whose hash is `server_hash`. Horizon tries
 /// twice when the service doesn't answer; vanilla asks the player to.
 pub fn join_server(session: &AuthSession, server_hash: &str) -> Result<(), JoinError> {
+    // No session to join with: nothing is sent.
+    if session.sessionless() {
+        return Err(JoinError::InvalidSession);
+    }
     with_one_retry(
         || join_server_once(session, server_hash),
         Duration::from_millis(500),
@@ -578,11 +617,12 @@ pub fn parse_certificates(body: &str) -> Option<ChatKeyPair> {
 /// UserApiService.getKeyPair: the certificates endpoint, POSTed with the
 /// access token.
 pub fn fetch_chat_keys(session: &AuthSession) -> Result<ChatKeyPair, JoinError> {
+    let token = session.access_token().ok_or(JoinError::InvalidSession)?;
     let doc = discovery()?;
     let url = endpoint(&doc, "player", "getCertificates").ok_or(JoinError::Unavailable)?;
     let body = match agent()
         .post(&url)
-        .set("Authorization", &format!("Bearer {}", session.access_token))
+        .set("Authorization", &format!("Bearer {token}"))
         .set("Content-Type", "application/json; charset=utf-8")
         .send_string("")
     {
@@ -626,6 +666,9 @@ pub fn prepare_chat_keys(now: bool) {
 
 /// Prepare keys for this player, independently of the other local accounts.
 pub fn prepare_chat_keys_for(session: Arc<AuthSession>, now: bool) {
+    if session.sessionless() {
+        return;
+    }
     let uuid = session.uuid;
     let mut accounts = CHAT_KEYS.lock().unwrap();
     let keys = accounts.entry(uuid).or_default();
@@ -695,9 +738,10 @@ const MINECRAFT_PROFILE: &str = "https://api.minecraftservices.com/minecraft/pro
 /// Single-player and integrated servers often send no `textures` property, or
 /// one without the equipped cape; the client asks the profile endpoint once.
 pub fn own_textures(session: &AuthSession) -> Option<crate::skins::Textures> {
+    let token = session.access_token()?;
     let response = agent()
         .get(MINECRAFT_PROFILE)
-        .set("Authorization", &format!("Bearer {}", session.access_token))
+        .set("Authorization", &format!("Bearer {token}"))
         .call()
         .ok()?;
     if response.status() != 200 {
@@ -960,6 +1004,22 @@ mod tests {
         assert!(AuthSession::parse(r#"{"name":"A","uuid":"069a79f444e94726a5befca90e38aaf5","access_token":"t","user_type":"legacy"}"#).is_err());
         let s = AuthSession::parse(r#"{"name":"A","uuid":"069a79f444e94726a5befca90e38aaf5","access_token":"t","xuid":"25"}"#).unwrap();
         assert_eq!(s.xuid.as_deref(), Some("25"));
+    }
+
+    #[test]
+    fn a_tlauncher_session_has_no_token_and_asks_no_service() {
+        let s = AuthSession::parse(
+            r#"{"name":"A","uuid":"069a79f444e94726a5befca90e38aaf5","user_type":"tlauncher"}"#,
+        )
+        .unwrap();
+        assert!(s.sessionless());
+        assert_eq!((s.uuid, s.access_token()), (UUID, None));
+        assert!(!s.expired());
+        // A token in it is not taken: TLauncher's never reaches the game, and nothing else would.
+        let s = AuthSession::parse(r#"{"name":"A","uuid":"069a79f444e94726a5befca90e38aaf5","user_type":"tlauncher","access_token":"t"}"#).unwrap();
+        assert!(s.sessionless());
+        assert_eq!(join_server(&s, "hash"), Err(JoinError::InvalidSession));
+        assert!(own_textures(&s).is_none());
     }
 
     #[test]

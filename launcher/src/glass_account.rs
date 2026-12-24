@@ -41,7 +41,14 @@ impl Launcher {
             Some(a) => (
                 Some(a.uuid.clone()),
                 a.name.clone(),
-                (Tone::Live, tr("Microsoft account · online servers too")),
+                (
+                    Tone::Live,
+                    tr(if a.is_tlauncher() {
+                        "TLauncher account · singleplayer and LAN"
+                    } else {
+                        "Microsoft account · online servers too"
+                    }),
+                ),
             ),
             None => (
                 None,
@@ -96,6 +103,7 @@ impl Launcher {
     /// The Microsoft card: the accounts signed in here, then adding one (the mockup's card).
     fn glass_microsoft_card(&mut self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
+        let tlauncher = self.tlauncher_form_view(cx);
         let has_accounts = !self.accounts.accounts.is_empty();
         let (rows, _) = if has_accounts {
             ui::flat_rows(|| self.microsoft_rows(cx))
@@ -104,15 +112,15 @@ impl Launcher {
         };
         let (title, detail, action) = self.sign_in_parts(cx);
         let configured = account::client_id().is_some();
-        let idle = self.sign_in_state.is_none()
-            || matches!(self.sign_in_state, Some(SignInState::Done(_)));
+        let idle = self.microsoft_sign_in().is_none()
+            || matches!(self.microsoft_sign_in(), Some(SignInState::Done(_)));
         let first = !has_accounts && self.sign_in_target.is_none();
         let heading = if first {
             tr("Play online with your Microsoft account").to_string()
         } else {
             title
         };
-        let note: AnyElement = if first && configured && self.sign_in_state.is_none() {
+        let note: AnyElement = if first && configured && self.microsoft_sign_in().is_none() {
             div()
                 .child(tr(
                     "Sign in with the account that owns Minecraft: Java Edition. Your name and \
@@ -196,5 +204,7 @@ impl Launcher {
                         )),
                 )
             })
+            // TLauncher accounts, beside Microsoft's: singleplayer and LAN.
+            .child(div().mt(px(20.)).child(tlauncher))
     }
 }

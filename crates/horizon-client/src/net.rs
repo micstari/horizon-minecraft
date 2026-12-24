@@ -1408,10 +1408,18 @@ fn join_server_waiting(
     fresh_socket: bool,
     rate_limit_waits: &mut usize,
 ) -> Result<Option<crate::auth::JoinError>, Reason> {
+    // A TLauncher account has no game session: it says so, rather than "not signed in".
+    let sessionless = || Err(Reason::keyed("horizon.multiplayer.sessionless_online", lang));
     let Some(account) = auth else {
+        if crate::auth::player().is_some_and(|p| p.sessionless()) {
+            return sessionless();
+        }
         // No account: nothing joins, LAN included.
         return Err(Reason::keyed("horizon.multiplayer.not_signed_in", lang));
     };
+    if account.sessionless() {
+        return sessionless();
+    }
     loop {
         if cancelled.load(Ordering::Acquire) {
             return Err(aborted(lang));

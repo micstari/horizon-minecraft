@@ -1051,11 +1051,11 @@ impl Launcher {
                 progress(account::session::Phase::Keychain);
                 let store = account::store();
                 let mut status =
-                    account::session::status_with_progress(store, &account.uuid, &progress);
+                    account::session::status_with_progress(store, &account.key(), &progress);
                 if renew_due && account::session::renew_ahead(&status, account::session::now_secs())
                 {
                     if let Ok(renewed) =
-                        account::session::refresh_with_progress(&account.uuid, &progress)
+                        account::session::refresh_with_progress(&account.key(), &progress)
                     {
                         status = renewed;
                     }
@@ -1083,8 +1083,13 @@ impl Launcher {
             let progress = |phase| {
                 let _ = tx.send(Msg::AccountProgress(uuid.clone(), generation, phase));
             };
-            let status = account::session::recheck_with_progress(&uuid, &progress)
-                .unwrap_or_else(|_| account::session::status(account::store(), &uuid));
+            let status =
+                account::session::recheck_with_progress(&uuid, &progress).unwrap_or_else(|_| {
+                    let key = Accounts::load()
+                        .find(&uuid)
+                        .map_or(uuid.clone(), |a| a.key());
+                    account::session::status(account::store(), &key)
+                });
             let _ = tx.send(Msg::AccountStatus(uuid, generation, status));
         });
     }
@@ -1149,7 +1154,13 @@ impl Launcher {
 
     pub(crate) fn re_sign_in(&mut self, uuid: &str) {
         if let Some(account) = self.accounts.find(uuid).cloned() {
-            self.begin_sign_in(Some(account));
+            if account.is_tlauncher() {
+                // TLauncher signs in with its password again, in its own form.
+                self.cancel_sign_in();
+                self.open_tlauncher_form(Some(&account.name));
+            } else {
+                self.begin_sign_in(Some(account));
+            }
         }
     }
 
@@ -1196,6 +1207,7 @@ impl Launcher {
         self.sign_in_state = None;
         self.sign_in_target = None;
         self.sign_in_restart_failed = None;
+        self.tlauncher.active = false;
     }
 
     pub(crate) fn choose_folder(&mut self, cx: &mut Context<Self>) {

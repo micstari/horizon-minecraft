@@ -131,6 +131,9 @@ enum AccountCmd {
         #[arg(long = "for")]
         target: Option<String>,
     },
+    /// Sign in with a TLauncher account (tlauncher.org): asks for its username, then its password
+    /// without showing it. It plays singleplayer and LAN, never online-mode servers
+    Tlauncher,
     /// Renew an account's session now, even when its access token is still fresh
     Refresh { who: String },
     /// Renew an account's session for a game already running: prints the read-once session file
@@ -420,6 +423,15 @@ enum WorldsCmd {
     /// Copy a world beside it, as "<name> (1)"
     Copy {
         world: String,
+        #[arg(long)]
+        instance: Option<String>,
+    },
+    /// Import a world from outside the instance: a world folder (TLauncher's saves/<world>), or a
+    /// zip of one (a TLauncher or Make Backup backup). The source is only read; the copy is named
+    /// "<name> (1)" when the name is taken
+    Import {
+        /// The world folder or zip
+        path: std::path::PathBuf,
         #[arg(long)]
         instance: Option<String>,
     },
@@ -2195,6 +2207,70 @@ fn kept_after_exit(account: &account::Account) -> Result<(), String> {
     }
 }
 
+/// One line typed at the terminal after `prompt` (on stderr), without its line end. `echo`
+/// false: what is typed isn't shown (a password); it is never printed or logged.
+fn prompt_line(prompt: &str, echo: bool) -> Result<String, String> {
+    use std::io::Write as _;
+    eprint!("{prompt}");
+    let _ = std::io::stderr().flush();
+    let restore = if echo { None } else { echo_off() };
+    let mut line = String::new();
+    let read = std::io::stdin().read_line(&mut line);
+    if let Some(restore) = restore {
+        restore();
+        eprintln!();
+    }
+    read.map_err(|e| e.to_string())?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_owned())
+}
+
+/// Turns the terminal's echo off; the function returned turns it back on. None where stdin isn't
+/// a terminal (a pipe shows nothing anyway).
+#[cfg(unix)]
+fn echo_off() -> Option<Box<dyn FnOnce()>> {
+    // SAFETY: tcgetattr/tcsetattr on stdin with a zeroed termios they fill in.
+    unsafe {
+        let mut term: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(libc::STDIN_FILENO, &mut term) != 0 {
+            return None;
+        }
+        let saved = term;
+        term.c_lflag &= !libc::ECHO;
+        term.c_lflag |= libc::ECHONL;
+        if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &term) != 0 {
+            return None;
+        }
+        Some(Box::new(move || {
+            libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &saved);
+        }))
+    }
+}
+
+#[cfg(windows)]
+fn echo_off() -> Option<Box<dyn FnOnce()>> {
+    use windows_sys::Win32::System::Console::{
+        GetConsoleMode, GetStdHandle, SetConsoleMode, ENABLE_ECHO_INPUT, STD_INPUT_HANDLE,
+    };
+    // SAFETY: the console mode of this process's own stdin handle.
+    unsafe {
+        let input = GetStdHandle(STD_INPUT_HANDLE);
+        let mut mode = 0;
+        if GetConsoleMode(input, &mut mode) == 0
+            || SetConsoleMode(input, mode & !ENABLE_ECHO_INPUT) == 0
+        {
+            return None;
+        }
+        Some(Box::new(move || {
+            SetConsoleMode(input, mode);
+        }))
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn echo_off() -> Option<Box<dyn FnOnce()>> {
+    None
+}
+
 /// `account …`: names and UUIDs only; tokens are never printed.
 fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
     let mut accounts = Accounts::load();
@@ -2209,9 +2285,9 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
             if as_json {
                 json(serde_json::json!({
                     "accounts": accounts.accounts.iter().map(|a| serde_json::json!({
-                        "name": a.name, "uuid": a.uuid,
-                        "selected": accounts.selected.as_ref() == Some(&a.uuid),
-                        "authentication": account::session::status(account::store(), &a.uuid),
+                        "name": a.name, "uuid": a.uuid, "provider": a.provider,
+                        "selected": accounts.selected.as_ref() == Some(&a.key()),
+                        "authentication": account::session::status(account::store(), &a.key()),
                     })).collect::<Vec<_>>(),
                     "sign_in_configured": account::client_id().is_some(),
                     "owner": accounts.has_owner(account::store()),
@@ -2223,18 +2299,28 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
                 );
             } else {
                 for a in &accounts.accounts {
-                    let mark = if accounts.selected.as_ref() == Some(&a.uuid) {
+                    let mark = if accounts.selected.as_ref() == Some(&a.key()) {
                         "*"
                     } else {
                         " "
                     };
-                    let status = account::session::status(account::store(), &a.uuid);
+                    let status = account::session::status(account::store(), &a.key());
                     // Why it couldn't be checked (a keyring that didn't answer, #12179).
                     let why = match status.state {
                         account::session::State::Retry => format!(": {}", status.message),
                         _ => String::new(),
                     };
-                    println!("{mark} {}  {}  {}{why}", a.name, a.uuid, status.label());
+                    let kind = if a.is_tlauncher() {
+                        format!("  {}", tr("TLauncher account"))
+                    } else {
+                        String::new()
+                    };
+                    println!(
+                        "{mark} {}  {}  {}{kind}{why}",
+                        a.name,
+                        a.uuid,
+                        status.label()
+                    );
                 }
                 if !accounts.has_owner(account::store()) {
                     println!(
@@ -2271,6 +2357,12 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
         }
         AccountCmd::SignIn { target: Some(who) } => {
             let a = find(&accounts, &who)?;
+            if a.is_tlauncher() {
+                return Err(tr(
+                    "That is a TLauncher account: sign it in again with `horizon-launcher account tlauncher`.",
+                )
+                .to_string());
+            }
             let sign_in = account::SignIn::start_for(a.clone());
             let mut shown = false;
             let signed_in = loop {
@@ -2325,15 +2417,39 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
             kept_after_exit(&signed_in)?;
             println!("Signed in as {}.", signed_in.name);
         }
+        AccountCmd::Tlauncher => {
+            let username = prompt_line(&tr("TLauncher username or email: "), true)?;
+            // Read with echo off and dropped as soon as the sign-in thread has it.
+            let password = prompt_line(&tr("TLauncher password: "), false)?;
+            let sign_in = account::SignIn::start_tlauncher(username, password);
+            let signed_in = loop {
+                if let account::SignInState::Done(result) = sign_in.state() {
+                    break result.map_err(|e| tr(&e).to_string())?;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            };
+            kept_after_exit(&signed_in)?;
+            if as_json {
+                json(serde_json::json!({ "signed_in": signed_in.uuid }));
+            } else {
+                println!(
+                    "{}",
+                    trf(
+                        "Signed in as {name} with TLauncher.",
+                        &[("name", &signed_in.name)]
+                    )
+                );
+            }
+        }
         AccountCmd::SignOut { who } => {
             let a = find(&accounts, &who)?;
-            accounts.remove(account::store(), &a.uuid)?;
+            accounts.remove(account::store(), &a.key())?;
             accounts.save()?;
             println!("Signed out {}.", a.name);
         }
         AccountCmd::Select { who } => {
             let a = find(&accounts, &who)?;
-            accounts.play_as(&a.uuid)?;
+            accounts.play_as(&a.key())?;
             accounts.save()?;
             println!("The game plays as {}.", a.name);
         }
@@ -3820,6 +3936,20 @@ fn worlds(action: WorldsCmd, as_json: bool) -> Result<(), String> {
             match as_json {
                 true => json(value(&copy)),
                 false => println!("Copied to {} ({})", copy.name, copy.folder),
+            }
+        }
+        WorldsCmd::Import { path, instance } => {
+            let home = home(instance)?;
+            let imported = worlds::import(&home, &path)?;
+            match as_json {
+                true => json(value(&imported)),
+                false => println!(
+                    "{}",
+                    trf(
+                        "Imported {name} ({folder})",
+                        &[("name", &imported.name), ("folder", &imported.folder)]
+                    )
+                ),
             }
         }
         WorldsCmd::Delete { world, instance } => {

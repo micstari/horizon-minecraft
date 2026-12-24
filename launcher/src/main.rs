@@ -105,6 +105,7 @@ mod test_lock;
 mod theme;
 mod themes_page;
 mod titlebar;
+mod tlauncher_form;
 mod wardrobe_page;
 mod welcome;
 mod while_playing;
@@ -565,6 +566,8 @@ struct Launcher {
     pending_recheck: Option<String>,
     sign_in: Option<SignIn>,
     sign_in_state: Option<SignInState>,
+    /// The TLauncher sign-in form (Settings, the owner screen).
+    tlauncher: tlauncher_form::TlauncherForm,
     /// What to say when the keychain doesn't keep sign-ins ([`account::no_keychain`]).
     keychain: Option<String>,
     /// Whether an account here owns the game, by the keychain's last answers (the owner gate);
@@ -1234,6 +1237,7 @@ mod tests {
         use super::{sign_in_change, SignInState};
         let mut shown = None;
         let completed = SignInState::Done(Ok(horizon_launcher::account::Account {
+            provider: Default::default(),
             uuid: "11111111111111111111111111111111".into(),
             name: "TestAccount".into(),
             skin: None,

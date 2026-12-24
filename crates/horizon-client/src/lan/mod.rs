@@ -258,7 +258,8 @@ impl OnlineMode {
     }
     /// IntegratedServer.initServer (`setUsesAuthentication(true)`): a LAN or
     /// friends world authenticates its guests when the host is signed in;
-    /// an offline name hosts in offline mode.
+    /// an offline name, or a sessionless TLauncher account (which `current` leaves out), hosts in
+    /// offline mode.
     pub fn lan() -> Option<Arc<Self>> {
         crate::auth::current()?;
         Self::generate(false)

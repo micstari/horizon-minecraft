@@ -147,6 +147,84 @@ impl Launcher {
         .detach();
     }
 
+    /// Imports a world the player picks: a world folder (`folder`), else a backup zip, as
+    /// TLauncher and the game's Make Backup write them. The source is only read
+    /// (`worlds::import`); the copy runs in the background.
+    pub(super) fn import_world(&mut self, folder: bool, cx: &mut Context<Self>) {
+        let Some(home) = self.worlds.home.clone() else {
+            return;
+        };
+        if self.worlds.busy.is_some() {
+            return;
+        }
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: !folder,
+            directories: folder,
+            multiple: false,
+            prompt: Some(tr("Import").into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(mut paths))) = paths.await else {
+                return;
+            };
+            let Some(source) = paths.pop() else {
+                return;
+            };
+            let started = this.update(cx, |this, cx| {
+                if this.worlds.busy.is_some() || this.worlds.home.as_ref() != Some(&home) {
+                    return None;
+                }
+                // No world's folder: the import is beside the list, not one of its rows.
+                this.worlds.busy = Some(String::new());
+                this.worlds.done = None;
+                cx.notify();
+                Some(cx.background_executor().spawn(async move {
+                    worlds::import(&home, &source)
+                        .map(|w| (trf("Imported {name}.", &[("name", &w.name)]), None))
+                }))
+            });
+            let Ok(Some(task)) = started else {
+                return;
+            };
+            let done = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.worlds.busy = None;
+                this.worlds.done = Some(done);
+                this.worlds.stale();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Import world folder… and Import backup zip…, for both looks.
+    pub(super) fn world_import_buttons(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let busy = self.worlds.busy.is_some();
+        let make = |id: &'static str, label: &'static str, folder: bool, cx: &mut Context<Self>| {
+            let b = button(id, label, Kind::Ghost, &t);
+            if busy {
+                disabled(b)
+            } else {
+                b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.import_world(folder, cx);
+                    cx.notify();
+                }))
+            }
+        };
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(4.))
+            .child(make(
+                "world-import-folder",
+                "Import world folder…",
+                true,
+                cx,
+            ))
+            .child(make("world-import-zip", "Import backup zip…", false, cx))
+    }
+
     /// How many worlds the selected instance has; None while they are read.
     pub(super) fn worlds_count(&mut self, cx: &mut Context<Self>) -> Option<usize> {
         let home = self.selected_instance()?.home.clone();
@@ -160,7 +238,11 @@ impl Launcher {
         let home = self.selected_instance()?.home.clone();
         self.load_worlds(home.clone(), cx);
         let list = self.worlds.list.clone();
-        let mut section = div().flex().flex_col().gap(px(8.));
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(self.world_import_buttons(cx));
         match &self.worlds.done {
             Some(Ok((message, zip))) => {
                 let mut line = div().flex().items_center().gap(px(12.)).child(

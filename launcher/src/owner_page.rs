@@ -39,12 +39,14 @@ impl Launcher {
         let t = self.theme;
         let n = t.night;
         let configured = account::client_id().is_some();
-        let error = match &self.sign_in_state {
+        // A TLauncher account passes the gate too (singleplayer and LAN).
+        let tlauncher = self.tlauncher_form_view(cx);
+        let error = match self.microsoft_sign_in() {
             Some(SignInState::Done(Err(e))) => self.sign_in_error(e),
             _ => String::new(),
         };
         // The screenshot preview shows a code without asking Microsoft for one.
-        let state = match &self.sign_in_state {
+        let state = match self.microsoft_sign_in() {
             _ if sign_in_preview() => Shown::Code("https://www.microsoft.com/link", "K7Q-4MXR"),
             _ if !configured => Shown::Error(tr(account::NOT_CONFIGURED)),
             Some(SignInState::Starting) => Shown::Starting("Asking Microsoft…"),
@@ -54,7 +56,7 @@ impl Launcher {
             Some(SignInState::Done(Ok(_))) | None => Shown::Idle,
         };
         if crate::glass_ui::on() {
-            return self.glass_owner_screen(state, configured, cx);
+            return self.glass_owner_screen(state, configured, tlauncher, cx);
         }
         let line = |s: &str, color: u32| {
             shell::text(theme::night::UI, shell::c(color))
@@ -257,7 +259,8 @@ impl Launcher {
         .p(px(32.))
         .child(body)
         .child(answers)
-        .children(waiting);
+        .children(waiting)
+        .child(div().relative().mt(px(12.)).child(tlauncher));
         // The sky stays behind, dimmed: the sheet is over the launcher, not instead of it.
         div()
             .id("owner-gate")
@@ -284,6 +287,7 @@ impl Launcher {
         &self,
         state: Shown,
         configured: bool,
+        tlauncher: Div,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         use crate::glass_ui::{self as ui, white};
@@ -520,6 +524,7 @@ impl Launcher {
                     .child(tr("Waiting for Microsoft… the window goes on by itself.")),
             );
         }
+        card = card.child(div().mt(px(20.)).child(tlauncher));
         div()
             .id("owner-gate")
             .absolute()
