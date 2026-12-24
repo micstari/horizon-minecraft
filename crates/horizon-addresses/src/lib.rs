@@ -38,6 +38,13 @@ pub const CURSEFORGE: &str = "https://www.curseforge.com";
 pub const MINECRAFT_WEBSITE: &str = "https://minecraft.net";
 pub const MINECRAFT_ISSUES: &str = "https://bugs.mojang.com";
 
+/// TLauncher's account service (docs/tlauncher-accounts.md): its Yggdrasil-shaped sign-in
+/// (`…/authenticate`, `…/refresh`), the skins by name (`…/<name>`), and the host skins are taken
+/// from (with the path's slash, so a longer host never matches).
+pub const TLAUNCHER_AUTH: &str = "https://auth.tlauncher.org/skin/authentication";
+pub const TLAUNCHER_TEXTURES: &str = "https://auth.tlauncher.org/skin/profile/texture/login";
+pub const TLAUNCHER_SKIN_HOST: &str = "auth.tlauncher.org/";
+
 /// Microsoft's family settings page, linked when Xbox Live refuses a sign-in as a child account.
 pub const MICROSOFT_FAMILY: &str = "https://account.microsoft.com/family";
 
