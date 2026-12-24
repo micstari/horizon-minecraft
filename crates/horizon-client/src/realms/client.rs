@@ -1184,7 +1184,7 @@ impl RealmsClient {
             frontend_url: frontend_url.trim_end_matches('/').to_owned(),
             player_name: session.name.clone(),
             player_uuid: session.uuid,
-            access_token: session.access_token().to_owned(),
+            access_token: session.access_token().unwrap_or_default().to_owned(),
         }
     }
     /// The production service.

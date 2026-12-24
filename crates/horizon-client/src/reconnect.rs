@@ -55,7 +55,7 @@ pub(crate) const RETRY_WORDS: [&str; 6] = [
 /// whitelists, version refusals, the account's session refusals and
 /// Horizon's own refusals: never. Shutdowns, timeouts, a full server, a
 /// slow login and the session servers being down: retry.
-pub(crate) const NEVER_KEYS: [&str; 17] = [
+pub(crate) const NEVER_KEYS: [&str; 18] = [
     "multiplayer.disconnect.banned",
     "multiplayer.disconnect.ip_banned",
     "multiplayer.disconnect.kicked",
@@ -69,6 +69,7 @@ pub(crate) const NEVER_KEYS: [&str; 17] = [
     "disconnect.loginFailedInfo.insufficientPrivileges",
     "disconnect.loginFailedInfo.userBanned",
     "horizon.multiplayer.not_signed_in",
+    "horizon.multiplayer.sessionless_online",
     "horizon.multiplayer.invalid_address",
     "horizon.multiplayer.incoming_too_large",
     "horizon.multiplayer.peer_state_too_large",
@@ -324,6 +325,12 @@ mod tests {
         assert!(!allowed(
             crate::net::NOT_SIGNED_IN,
             Some("horizon.multiplayer.not_signed_in"),
+            false
+        ));
+        // A TLauncher account's online-mode refusal hits again on every attempt.
+        assert!(!allowed(
+            "This server is in online mode. A TLauncher account has no game session.",
+            Some("horizon.multiplayer.sessionless_online"),
             false
         ));
         // Unreachable session servers are worth another try.

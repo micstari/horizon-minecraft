@@ -115,7 +115,7 @@ pub(super) fn send_json(
     body: &str,
     etag: Option<&str>,
 ) -> Result<Answer, Failure> {
-    let bearer = format!("Bearer {}", session.access_token());
+    let bearer = format!("Bearer {}", session.access_token().unwrap_or_default());
     let agent = auth::agent();
     let mut request = match method {
         "GET" => agent.get(url),

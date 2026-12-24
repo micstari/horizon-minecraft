@@ -3,7 +3,8 @@
 Horizon signs players in with their Microsoft account in the launcher and joins online-mode
 (authenticated) servers like vanilla 26.3 does. The launcher plays only with an account that owns
 Minecraft: Java Edition ([the owner gate](#the-owner-gate)), as that account, on LAN and
-offline-mode servers too. There are no offline names. This note is the design, the status of each
+offline-mode servers too. There are no offline names; a TLauncher account
+([tlauncher-accounts.md](tlauncher-accounts.md)) passes the gate too, for singleplayer and LAN. This note is the design, the status of each
 part and what Ludovic has to register.
 
 ## What Ludovic registers (needs his accounts)

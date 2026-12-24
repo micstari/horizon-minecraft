@@ -733,6 +733,177 @@ fn rename_level(world: &Path, name: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The most an imported zip may unpack to, in all and per file: a world is gigabytes at most,
+/// and a region file under a gigabyte, so a zip that says more is not a world.
+const IMPORT_TOTAL: u64 = 16 << 30;
+const IMPORT_FILE: u64 = 2 << 30;
+
+/// Imports a world from outside the game folder into `home`'s `saves/`: a world folder (one with
+/// level.dat, or a folder holding exactly one), or a zip of one, as TLauncher and the game's own
+/// Make Backup write them. The source is only read: never locked, moved or changed (a TLauncher
+/// save isn't the launcher's). The copy is named after the source's folder, "<name> (1)"... when
+/// that is taken; a zip's entries that would land outside it, links and the source's
+/// `session.lock` are left out.
+pub fn import(home: &Path, source: &Path) -> Result<World, String> {
+    let saves = home.join("saves");
+    fs::create_dir_all(&saves).map_err(|e| format!("{}: {e}", saves.display()))?;
+    let meta = fs::metadata(source).map_err(|e| format!("{}: {e}", source.display()))?;
+    let (base, to, made) = if meta.is_dir() {
+        let root = world_root(source)?;
+        let base = folder_name(&root);
+        let folder = free_name(&saves, &base, "", 0);
+        let to = saves.join(&folder);
+        let made = copy_tree(&root, &to);
+        (base, to, made)
+    } else {
+        let mut archive = fs::File::open(source)
+            .map_err(|e| e.to_string())
+            .and_then(|f| zip::ZipArchive::new(f).map_err(|_| not_a_world(source)))?;
+        let prefix = zip_world_root(&mut archive).ok_or_else(|| not_a_world(source))?;
+        let base = prefix
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| folder_name(&source.with_extension("")));
+        let folder = free_name(&saves, &base, "", 0);
+        let to = saves.join(&folder);
+        let made = unzip_world(&mut archive, &prefix, &to);
+        (base, to, made)
+    };
+    let folder = to
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let made = made.and_then(|()| {
+        if folder == base {
+            Ok(())
+        } else {
+            // Renamed to be free: the game's list tells the two apart, as `copy` does.
+            rename_level(&to, &folder)
+        }
+    });
+    if let Err(e) = made {
+        let _ = fs::remove_dir_all(&to);
+        return Err(format!("Could not import {}: {e}", source.display()));
+    }
+    read(to.clone()).ok_or_else(|| {
+        let _ = fs::remove_dir_all(&to);
+        not_a_world(source)
+    })
+}
+
+fn not_a_world(source: &Path) -> String {
+    format!(
+        "{} is not a world folder or a zip of one (no level.dat).",
+        source.display()
+    )
+}
+
+fn folder_name(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(|| "World".into(), |n| n.to_string_lossy().into_owned())
+}
+
+/// The world in `dir`: itself when it has level.dat, else its one direct child that has.
+fn world_root(dir: &Path) -> Result<PathBuf, String> {
+    if dir.join("level.dat").is_file() {
+        return Ok(dir.to_owned());
+    }
+    let worlds: Vec<PathBuf> = fs::read_dir(dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .filter(|p| p.join("level.dat").is_file())
+        .collect();
+    match worlds.as_slice() {
+        [one] => Ok(one.clone()),
+        _ => Err(not_a_world(dir)),
+    }
+}
+
+/// Copies a world folder; links are left out, never followed, and so is `session.lock`.
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir(to)?;
+    for e in fs::read_dir(from)? {
+        let e = e?;
+        let kind = e.file_type()?;
+        let target = to.join(e.file_name());
+        if kind.is_dir() {
+            copy_tree(&e.path(), &target)?;
+        } else if kind.is_file() && e.file_name() != LOCK {
+            fs::copy(e.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+/// The folder in the zip its world is in: the shallowest one with a level.dat (none: the zip's
+/// root). None when there is no level.dat, or two at that depth.
+fn zip_world_root<R: Read + std::io::Seek>(archive: &mut zip::ZipArchive<R>) -> Option<PathBuf> {
+    let mut roots: Vec<PathBuf> = (0..archive.len())
+        .filter_map(|i| {
+            let entry = archive.by_index_raw(i).ok()?;
+            let path = entry.enclosed_name()?;
+            (entry.is_file() && path.file_name() == Some("level.dat".as_ref()))
+                .then(|| path.parent().map(Path::to_owned).unwrap_or_default())
+        })
+        .collect();
+    let depth = roots.iter().map(|p| p.components().count()).min()?;
+    roots.retain(|p| p.components().count() == depth);
+    match roots.as_slice() {
+        [one] => Some(one.clone()),
+        _ => None,
+    }
+}
+
+/// Unpacks the entries under `prefix` into the new folder `to`: only those whose path stays inside
+/// it (`enclosed_name`), files and folders only, never the world's `session.lock`, and no more
+/// than [`IMPORT_FILE`] a file and [`IMPORT_TOTAL`] in all, counted as they are written.
+fn unzip_world<R: Read + std::io::Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    prefix: &Path,
+    to: &Path,
+) -> std::io::Result<()> {
+    let too_big = || std::io::Error::other("the zip unpacks to more than a world holds");
+    fs::create_dir(to)?;
+    let mut total = 0u64;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(std::io::Error::other)?;
+        let Some(path) = entry.enclosed_name() else {
+            continue;
+        };
+        let Ok(relative) = path.strip_prefix(prefix) else {
+            continue;
+        };
+        if relative.as_os_str().is_empty() || relative == Path::new(LOCK) || entry.is_symlink() {
+            continue;
+        }
+        let target = to.join(relative);
+        if entry.is_dir() {
+            fs::create_dir_all(&target)?;
+            continue;
+        }
+        if !entry.is_file() {
+            continue;
+        }
+        if let Some(dir) = target.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)?;
+        let left = IMPORT_FILE.min(IMPORT_TOTAL - total);
+        let written = std::io::copy(&mut (&mut entry).take(left + 1), &mut file)?;
+        if written > left {
+            return Err(too_big());
+        }
+        total += written;
+    }
+    Ok(())
+}
+
 /// Moves the world to the system's trash, where the player can still get it back.
 pub fn delete(world: &World) -> Result<(), String> {
     let lock = lock_world(&world.path)?;

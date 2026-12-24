@@ -18,6 +18,7 @@ pub enum Phase {
     Profile,
     Saving,
     SigningOut,
+    Tlauncher,
 }
 
 impl Phase {
@@ -32,6 +33,7 @@ impl Phase {
             Self::Profile => "Loading Minecraft profile…",
             Self::Saving => "Saving sign-in…",
             Self::SigningOut => "Signing out…",
+            Self::Tlauncher => "Signing in to TLauncher…",
         }
     }
 }
@@ -93,7 +95,7 @@ impl Status {
         }
     }
 
-    fn from_secrets(secrets: Option<&Secrets>) -> Self {
+    pub(super) fn from_secrets(secrets: Option<&Secrets>) -> Self {
         let state = match secrets {
             None => State::SignInRequired,
             Some(s) if s.sign_in_required => State::SignInRequired,
@@ -107,6 +109,9 @@ impl Status {
             message: String::new(),
         };
         status.message = match state {
+            State::SignInRequired if secrets.is_some_and(|s| s.provider == Provider::Tlauncher) => {
+                "Sign in again in the launcher.".into()
+            }
             State::SignInRequired => "Sign in again in your browser.".into(),
             State::OwnershipRequired => {
                 "Check Minecraft: Java Edition ownership and your profile at minecraft.net.".into()
@@ -339,7 +344,7 @@ pub(super) fn refresh_account(
         progress(Phase::Queued);
         let _operation = lock(store)?;
         progress(Phase::Keychain);
-        let Some(secrets) = read(store, &account.uuid)? else {
+        let Some(secrets) = read(store, &account.key())? else {
             return Ok(Status::from_secrets(None));
         };
         let before =
@@ -353,7 +358,7 @@ pub(super) fn refresh_account(
                     if saved
                         .accounts
                         .iter()
-                        .any(|a| a.uuid == renewed.uuid && *a != renewed)
+                        .any(|a| a.key() == renewed.key() && *a != renewed)
                     {
                         saved.update(renewed);
                         let _ = saved.save_to(accounts);
@@ -375,7 +380,7 @@ pub(super) fn refresh_account(
         if before != after {
             progress(Phase::Saving);
         }
-        if before != after && keep_renewed(store, &account.uuid, &account.name, &after).is_err() {
+        if before != after && keep_renewed(store, &account.key(), &account.name, &after).is_err() {
             status.state = State::Retry;
             status.message =
                 "The renewed sign-in could not be saved in the keychain. Unlock it and retry."
@@ -417,7 +422,7 @@ pub(super) fn renew_for_game_with(
         return Err(status);
     }
     let _operation = lock(store).map_err(|e| Status::failed(&e))?;
-    let secrets = read(store, &account.uuid)
+    let secrets = read(store, &account.key())
         .map_err(|e| Status::failed(&e))?
         .ok_or_else(|| Status::from_secrets(None))?;
     write_session_file(dir, account, &secrets).map_err(|e| Status::failed(&e))
@@ -456,13 +461,18 @@ pub(super) fn join_server_with(
     accounts: &Path,
     server_id: &str,
 ) -> Result<(), String> {
+    // TLauncher has no session service: Mojang's would refuse its token, which never leaves the
+    // launcher.
+    if account.provider == Provider::Tlauncher {
+        return Err(tlauncher::NO_ONLINE_MODE.into());
+    }
     let status = refresh_account(ep, client_id, store, account, accounts, true, &|_| {});
     if status.state != State::Ready {
         return Err(status.message);
     }
     let secrets = {
         let _operation = lock(store)?;
-        read(store, &account.uuid)?.ok_or("Sign in with a Minecraft account first.")?
+        read(store, &account.key())?.ok_or("Sign in with a Minecraft account first.")?
     };
     let body = json!({
         "accessToken": secrets.minecraft_token,

@@ -166,6 +166,7 @@ mod tests {
 
     fn test_account(uuid: &str, name: &str) -> account::Account {
         account::Account {
+            provider: Default::default(),
             uuid: uuid.into(),
             name: name.into(),
             skin: None,

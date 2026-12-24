@@ -28,6 +28,8 @@ const NOT_TOOLS: &[&str] = &[
     "account sign-in",
     "account list",
     "account session",
+    // It reads the account's password from the terminal: no MCP call may carry one.
+    "account tlauncher",
 ];
 
 /// Commands that delete the player's things: their tools need `confirm: true`.
@@ -329,6 +331,7 @@ fn session_tool(words: &str) -> &'static str {
         "mcp" => "none: this command is the MCP server",
         "agent-config" => "none: it prints how to connect a client to `mcp`",
         "account session" => "none: the game's own session handoff",
+        "account tlauncher" => "none: it takes the account's password, which MCP calls never carry",
         "cli-path" => "none: it writes the player's shell profile",
         _ => "none: the player's switch",
     }
