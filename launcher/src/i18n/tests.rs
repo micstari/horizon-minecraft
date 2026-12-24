@@ -279,6 +279,7 @@ fn chinese_translations_are_complete() {
         "Rust Edition",
         "Rust {rust}",
         "SMP",
+        "TLauncher",
         "WebAssembly",
         "{count} MB",
         "{tps} TPS",

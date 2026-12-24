@@ -88,6 +88,28 @@ impl Launcher {
             .filter(|_| !self.tlauncher.active)
     }
 
+    /// The account already signed in, while one is: the launcher keeps one account, so nothing
+    /// offers to add another until it signs out (`accept_sign_in` refuses one anyway).
+    pub(crate) fn the_one_account(&self) -> Option<&account::Account> {
+        self.accounts.accounts.first()
+    }
+
+    /// What is said where adding an account would be, while one is signed in.
+    pub(crate) fn one_account_note(&self) -> Option<String> {
+        self.the_one_account().map(|a| {
+            trf(
+                "The launcher keeps one account: sign out of {name} first.",
+                &[("name", &a.name)],
+            )
+        })
+    }
+
+    /// Whether the TLauncher form shows: no account yet, or it is open (signing a TLauncher
+    /// account in again) or at work.
+    pub(crate) fn tlauncher_form_shown(&self) -> bool {
+        self.the_one_account().is_none() || self.tlauncher.open || self.tlauncher.active
+    }
+
     /// Whether the TLauncher sign-in is the one under way.
     fn tlauncher_busy(&self) -> bool {
         self.tlauncher.active && matches!(self.sign_in_state, Some(SignInState::Working(_)))

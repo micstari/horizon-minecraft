@@ -27,6 +27,8 @@ pub(super) fn account_menu_rows(
                 name: a.name.clone(),
                 subtitle: if needs_sign_in {
                     tr("Sign in again")
+                } else if a.is_tlauncher() {
+                    tr("TLauncher")
                 } else {
                     tr("Microsoft")
                 },
@@ -48,6 +50,7 @@ impl Launcher {
     /// The chip's two lines: the name that plays, and how.
     pub(super) fn who_plays(&self) -> (String, &'static str) {
         match self.accounts.selected() {
+            Some(a) if a.is_tlauncher() => (a.name.clone(), tr("TLauncher account")),
             Some(a) => (a.name.clone(), tr("Microsoft account")),
             None => (String::new(), tr("Sign in with Microsoft")),
         }
@@ -187,7 +190,10 @@ mod tests {
         let accounts = vec![
             test_account("11111111111111111111111111111111", "Alex"),
             test_account("22222222222222222222222222222222", "Steve"),
-            test_account("33333333333333333333333333333333", "Kai"),
+            account::Account {
+                provider: account::Provider::Tlauncher,
+                ..test_account("33333333333333333333333333333333", "Kai")
+            },
         ];
         let auth_status = HashMap::from([
             (
@@ -219,8 +225,9 @@ mod tests {
             t.warn
         );
 
+        // A TLauncher account says so, not "Microsoft".
         assert!(!rows[2].needs_sign_in);
-        assert_eq!(rows[2].subtitle, tr("Microsoft"));
+        assert_eq!(rows[2].subtitle, tr("TLauncher"));
         assert_eq!(
             account_menu_subtitle_color(rows[2].needs_sign_in, &t),
             t.muted
