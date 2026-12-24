@@ -4543,3 +4543,42 @@ fn a_tlauncher_sign_in_is_kept_under_its_key_and_selected() {
     assert!(secrets_in(store, &tl_player().key()).is_some_and(|s| s.owns));
     assert!(saved.has_owner(store));
 }
+
+#[test]
+fn a_tlauncher_launch_gives_the_game_the_account_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let tl = Launch {
+        session: Some((tl_player(), tl_secrets(now() + 60))),
+        ..Launch::default()
+    };
+    assert_eq!(session_file(dir.path(), tl, Vec::new()).name.as_deref(), Some("Player"));
+    // A Microsoft session file carries the name the game trusts: no --name beside it.
+    let ms = Launch {
+        session: Some((notch(), secrets("mc-token", true))),
+        ..Launch::default()
+    };
+    assert_eq!(session_file(dir.path(), ms, Vec::new()).name, None);
+}
+
+#[test]
+fn the_launcher_keeps_one_account_until_it_signs_out() {
+    let store = MemoryStore::default();
+    let mut accounts = signed_in(&store, &secrets("mc-token", true));
+    let tl = (tl_player(), tl_secrets(now() + 60));
+    let try_tl = |accounts: &mut Accounts| {
+        accept_sign_in(accounts, &store, None, tl.0.clone(), &tl.1, &|| false, &|_| {})
+    };
+    // A Microsoft account is here: a TLauncher one is refused, nothing written or selected.
+    let refused = try_tl(&mut accounts).unwrap_err();
+    assert!(refused.contains("Notch"), "{refused}");
+    assert_eq!(accounts.accounts, [notch()]);
+    assert!(secrets_in(&store, &tl.0.key()).is_none());
+    // The same account signing in again still works.
+    accept_sign_in(&mut accounts, &store, None, notch(), &secrets("renewed", true), &|| false, &|_| {})
+        .unwrap();
+    assert_eq!(kept(&store).minecraft_token, "renewed");
+    // Signed out, the TLauncher account signs in and plays.
+    accounts.remove(&store, UUID).unwrap();
+    try_tl(&mut accounts).unwrap();
+    assert_eq!(accounts.selected(), Some(&tl_player()));
+}

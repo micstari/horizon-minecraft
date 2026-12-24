@@ -3192,6 +3192,16 @@ fn accept_sign_in(
             return Err("That account was signed out while sign-in was in progress. Add it again to continue.".into());
         }
     }
+    // One account per launcher, Microsoft or TLauncher: a new one waits until the one here signs
+    // out. An account already here signing in again (its sign-in expired) replaces itself, also
+    // where a launcher from before this rule kept several.
+    let new = !accounts.accounts.iter().any(|a| a.key() == account.key());
+    if let Some(other) = accounts.accounts.first().filter(|_| new) {
+        return Err(crate::i18n::trf(
+            "The launcher keeps one account: sign out of {name} first.",
+            &[("name", &other.name)],
+        ));
+    }
     let selected = accounts.selected.clone();
     progress(session::Phase::Saving);
     accounts.keep_sign_in(store, account, secrets)?;
@@ -3343,6 +3353,10 @@ pub struct GameSession {
     /// The account that plays on its kept ownership answer ([`Launch::recheck`]): ask again once
     /// the game runs.
     pub recheck: Option<String>,
+    /// A TLauncher account's name, for the game's `--name`: a game that can't read its
+    /// sessionless session (an official build from before TLauncher sign-in) still plays under
+    /// the account's name, not a made-up offline one.
+    pub name: Option<String>,
 }
 
 /// The owner gate for the game about to start, then the selected account's session in a file
@@ -3419,6 +3433,7 @@ fn session_file(game_home: &Path, pass: Launch, env: Vec<(&'static str, String)>
         ..GameSession::default()
     };
     if let Some((account, secrets)) = pass.session {
+        out.name = account.is_tlauncher().then(|| account.name.clone());
         match write_launch_session_file(&game_home.join("sessions"), &account, &secrets) {
             Ok(file) => out.file = Some(file),
             Err(e) => out.offline = Some(e),

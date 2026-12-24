@@ -847,6 +847,9 @@ impl Launcher {
             action,
             &t,
         ));
+        if !self.tlauncher_form_shown() {
+            return (rows, n);
+        }
         n += 1;
         let form = self.tlauncher_form_view(cx);
         rows = rows.child(index_row(
@@ -1050,7 +1053,7 @@ impl Launcher {
             None if self.accounts.accounts.is_empty() => div().child(tr(
                 "Horizon needs a Microsoft account that owns Minecraft: Java Edition, like other launchers. It also plays online servers with your name and skin.",
             )),
-            None => div().child(tr("Add another account.")),
+            None => div().child(self.one_account_note().unwrap_or_default()),
         };
         let detail = if let Some(target) = &self.sign_in_target {
             div()
@@ -1142,6 +1145,9 @@ impl Launcher {
                     }))
                     .into_any_element(),
             )
+        } else if self.sign_in_target.is_none() && self.the_one_account().is_some() {
+            // One account per launcher: no Sign in while it is here.
+            None
         } else {
             let target = self.sign_in_target.as_ref().map(|a| a.uuid.clone());
             let targeted = target.is_some();

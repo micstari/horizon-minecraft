@@ -20,7 +20,8 @@ impl Launcher {
         self.owner_screen_open = true;
         let under_way = self.sign_in.is_some()
             && !matches!(self.sign_in_state, None | Some(SignInState::Done(_)));
-        if !under_way {
+        // One account per launcher: with one here, the screen says to sign it out instead.
+        if !under_way && self.the_one_account().is_none() {
             self.start_sign_in();
         }
     }
@@ -39,8 +40,13 @@ impl Launcher {
         let t = self.theme;
         let n = t.night;
         let configured = account::client_id().is_some();
-        // A TLauncher account passes the gate too (singleplayer and LAN).
-        let tlauncher = self.tlauncher_form_view(cx);
+        // A TLauncher account passes the gate too (singleplayer and LAN). With an account here
+        // (one per launcher), the screen says to sign it out instead of offering a sign-in.
+        let one = self.one_account_note();
+        let tlauncher = match &one {
+            Some(note) => div().child(note.clone()),
+            None => self.tlauncher_form_view(cx),
+        };
         let error = match self.microsoft_sign_in() {
             Some(SignInState::Done(Err(e))) => self.sign_in_error(e),
             _ => String::new(),
@@ -215,6 +221,7 @@ impl Launcher {
                         cx.notify();
                     })),
             ),
+            _ if one.is_some() => None,
             _ => Some(
                 microsoft::sign_in_button("owner-sign-in", &t).on_click(cx.listener(
                     |this, _: &ClickEvent, _, cx| {
@@ -472,6 +479,7 @@ impl Launcher {
                 }))
                 .into_any_element(),
             ),
+            _ if self.the_one_account().is_some() => None,
             _ => Some(
                 keyboard(
                     div()

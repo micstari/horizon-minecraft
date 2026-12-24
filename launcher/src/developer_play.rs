@@ -55,10 +55,14 @@ pub(crate) fn command(
         offline,
         env,
         recheck,
+        name,
     }) = pass
     {
         found.owner = Some(true);
         found.recheck = recheck;
+        if let Some(name) = name {
+            cmd.arg("--name").arg(name);
+        }
         if let Some(file) = file {
             cmd.arg("--session-file").arg(file);
         }
