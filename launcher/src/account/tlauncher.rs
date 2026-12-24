@@ -9,11 +9,11 @@
 use super::*;
 
 /// The live authentication base (`…/authenticate`, `…/refresh`).
-pub(super) const AUTH: &str = "https://auth.tlauncher.org/skin/authentication";
+pub(super) const AUTH: &str = horizon_addresses::TLAUNCHER_AUTH;
 /// The live skins by name (`…/<name>`).
-pub(super) const TEXTURES: &str = "https://auth.tlauncher.org/skin/profile/texture/login";
+pub(super) const TEXTURES: &str = horizon_addresses::TLAUNCHER_TEXTURES;
 /// Skins are taken from TLauncher's own host only.
-const SKIN_HOST: &str = "auth.tlauncher.org/";
+const SKIN_HOST: &str = horizon_addresses::TLAUNCHER_SKIN_HOST;
 /// A sign-in is renewed once a day.
 const RENEW_AFTER: u64 = 24 * 3600;
 const SERVICE: &str = "TLauncher";
