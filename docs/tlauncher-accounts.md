@@ -55,4 +55,10 @@ folder, `<name> (1)`… when that name is taken. From a zip, entries that would 
 folder, links and the world's `session.lock` are left out, and a zip that unpacks to more than a
 world holds is refused.
 
+## Updates
+
+This build of the launcher never replaces itself: the official launcher it would update to has no
+TLauncher sign-in. It still says when a newer launcher is out. Set `HORIZON_LAUNCHER_SELF_UPDATE=1`
+to let it update itself anyway.
+
 TLauncher's API is undocumented and may change.

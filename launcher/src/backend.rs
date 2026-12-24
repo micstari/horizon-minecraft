@@ -4603,9 +4603,18 @@ fn launcher_asset_running_from(appimage: bool) -> Option<&'static str> {
     }
 }
 
-/// Development builds and `HORIZON_LAUNCHER_NO_SELF_UPDATE` never replace themselves.
+/// This build never replaces itself unless asked: the official launcher it would update to has
+/// no TLauncher sign-in (docs/tlauncher-accounts.md). `HORIZON_LAUNCHER_SELF_UPDATE=1` turns
+/// self-update on; development builds and `HORIZON_LAUNCHER_NO_SELF_UPDATE` still never do.
 pub fn self_update_allowed() -> bool {
-    !cfg!(debug_assertions) && std::env::var_os("HORIZON_LAUNCHER_NO_SELF_UPDATE").is_none()
+    self_update_wanted(
+        std::env::var_os("HORIZON_LAUNCHER_SELF_UPDATE").as_deref(),
+        std::env::var_os("HORIZON_LAUNCHER_NO_SELF_UPDATE").is_some(),
+    )
+}
+
+fn self_update_wanted(asked: Option<&std::ffi::OsStr>, refused: bool) -> bool {
+    !cfg!(debug_assertions) && !refused && asked.is_some_and(|v| v == "1")
 }
 
 /// The version in `horizon-launcher --version`'s output (`horizon-launcher 0.1.5`).
