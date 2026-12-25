@@ -104,7 +104,7 @@ jobs:
           set -euo pipefail
           cd up && sha256sum * > SHA256SUMS && ls -l && cat SHA256SUMS
           tag="tlauncher-linux-$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
-          cat > notes.md <<'NOTES'
+          cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
           Unofficial Linux build of the Horizon launcher with TLauncher accounts.
 
           - **TLauncher sign-in** (Settings → Account), one account per launcher (Microsoft or TLauncher; sign out to switch).
@@ -120,4 +120,4 @@ jobs:
 
           Unsigned; no Microsoft sign-in in this build (needs Horizon's own app ID); TLauncher accounts can't join online-mode servers.
           NOTES
-          gh release create "$tag" ./* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Horizon launcher with TLauncher accounts (Linux, $(date -u +%Y-%m-%d))" --notes-file notes.md
+          gh release create "$tag" ./* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Horizon launcher with TLauncher accounts (Linux, $(date -u +%Y-%m-%d))" --notes-file "$RUNNER_TEMP/notes.md"
