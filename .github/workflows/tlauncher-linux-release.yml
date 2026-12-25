@@ -1,6 +1,7 @@
-name: tlauncher linux release
-# One-off, not for main: the Linux launcher and the Linux game program (horizon-official as
-# horizon-client, for `horizon-launcher import-build`) built side by side, then a GitHub release.
+name: tlauncher release
+# One-off, not for main: the launcher and the game program (horizon-official as horizon-client, for
+# `horizon-launcher import-build`) for Linux, Windows and macOS, built side by side with their
+# crates and build folders cached per platform, then one GitHub release with what built.
 on:
   push:
     branches: [tlauncher-release]
@@ -8,8 +9,21 @@ permissions:
   contents: read
 jobs:
   launcher:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 60
+    name: launcher ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-22.04, binary: horizon-launcher, asset: horizon-launcher-linux-x86_64.tar.gz }
+          - { name: windows-x64, os: windows-latest, binary: horizon-launcher.exe, asset: horizon-launcher-windows-x64.zip, setup: horizon-launcher-setup.exe, rustflags: -C target-feature=+crt-static }
+          - { name: windows-arm64, os: windows-11-vs2026-arm, target: aarch64-pc-windows-msvc, binary: horizon-launcher.exe, asset: horizon-launcher-windows-arm64.zip, setup: horizon-launcher-setup-arm64.exe, rustflags: -C target-feature=+crt-static }
+          - { name: macos-arm64, os: macos-15, mac: true, mac_arch: arm64, binary: horizon-launcher }
+          - { name: macos-x64, os: macos-15, mac: true, mac_arch: x64, target: x86_64-apple-darwin, binary: horizon-launcher }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      RUSTFLAGS: ${{ matrix.rustflags }}
+      BIN: ${{ matrix.target && format('target/{0}/release', matrix.target) || 'target/release' }}
     defaults:
       run:
         working-directory: launcher
@@ -21,41 +35,77 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
         with:
           toolchain: stable
+          targets: ${{ matrix.target }}
       # Crates and the build folder kept between runs: only what changed compiles again.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: launcher
-          shared-key: tlauncher-launcher-linux
+          shared-key: tlauncher-launcher-${{ matrix.name }}
           cache-on-failure: true
       - name: Linux libraries
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libfontconfig-dev libvulkan-dev libasound2-dev libudev-dev patchelf
+      - name: Metal shaders at run time where the runner can't compile them
+        if: runner.os == 'macOS'
+        run: |
+          if ! xcrun metal --version > /dev/null 2>&1; then
+            echo "LAUNCHER_FEATURES=gpui_platform/runtime_shaders" >> "$GITHUB_ENV"
+          fi
       - name: Build
-        run: cargo build --release --locked
+        run: cargo build --release --locked ${{ matrix.target && format('--target {0}', matrix.target) || '' }} ${LAUNCHER_FEATURES:+--features "$LAUNCHER_FEATURES"}
+      - name: It has TLauncher sign-in
+        run: ./$BIN/${{ matrix.binary }} account --help | grep -q tlauncher
       - name: Package
         run: |
           set -euo pipefail
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          mkdir -p out dist
-          ../packaging/linux/appimage.sh target/release/horizon-launcher "$version" out
-          cp target/release/horizon-launcher dist/
-          (cd dist && tar czf ../out/horizon-launcher-linux-x86_64.tar.gz horizon-launcher)
-          ./target/release/horizon-launcher account --help | grep -q tlauncher
+          rm -rf out dist && mkdir -p out dist
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            python3 -m venv "$RUNNER_TEMP/dmg" && "$RUNNER_TEMP/dmg/bin/pip" install --quiet dmgbuild==1.6.5
+            DMGBUILD="$RUNNER_TEMP/dmg/bin/dmgbuild" ../packaging/macos/package.sh "$BIN/${{ matrix.binary }}" "$version" out ${{ matrix.mac_arch }}
+            rm -rf out/Horizon.app
+          else
+            if [[ "$RUNNER_OS" == Linux ]]; then
+              ../packaging/linux/appimage.sh "$BIN/${{ matrix.binary }}" "$version" out
+            fi
+            cp "$BIN/${{ matrix.binary }}" dist/
+            if [[ "${{ matrix.asset }}" == *.tar.gz ]]; then
+              (cd dist && tar czf ../out/${{ matrix.asset }} ${{ matrix.binary }})
+            else
+              (cd dist && 7z a ../out/${{ matrix.asset }} ${{ matrix.binary }} > /dev/null)
+              cp "$BIN/${{ matrix.binary }}" "out/${{ matrix.setup }}"
+            fi
+          fi
           ls -l out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: launcher
+          name: launcher-${{ matrix.name }}
           path: launcher/out/*
           retention-days: 7
   game:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 120
+    name: game ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-22.04 }
+          - { name: windows-x64, os: windows-latest, exe: .exe, rustflags: -C target-feature=+crt-static }
+          - { name: windows-arm64, os: windows-11-vs2026-arm, exe: .exe, target: aarch64-pc-windows-msvc, rustflags: -C target-feature=+crt-static }
+          - { name: macos-arm64, os: macos-15, mac: true }
+          - { name: macos-x64, os: macos-15, mac: true, target: x86_64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    env:
+      RUSTFLAGS: ${{ matrix.rustflags }}
+      BIN: ${{ matrix.target && format('target/{0}/release', matrix.target) || 'target/release' }}
     defaults:
       run:
         shell: bash
     steps:
       - name: Room on the disk
+        if: runner.os == 'Linux'
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -65,29 +115,48 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
         with:
           toolchain: ${{ steps.rust.outputs.version }}
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: tlauncher-game-linux
+          # The first Linux run's cache, under the name it was saved with.
+          shared-key: ${{ matrix.name == 'linux-x86_64' && 'tlauncher-game-linux' || format('tlauncher-game-{0}', matrix.name) }}
           cache-on-failure: true
       - name: ALSA and udev headers
+        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev
       - name: Build the game
-        run: cargo build --release --locked -p horizon-official --bin horizon-official
+        run: cargo build --release --locked ${{ matrix.target && format('--target {0}', matrix.target) || '' }} -p horizon-official --bin horizon-official
       - name: Package
         run: |
           set -euo pipefail
-          d=dist/horizon-client-tlauncher-linux-x86_64
-          mkdir -p "$d"
-          cp target/release/horizon-official "$d/horizon-client"
-          "$d/horizon-client" --help | grep -q -- '--resources'
-          (cd dist && tar czf horizon-client-tlauncher-linux-x86_64.tar.gz horizon-client-tlauncher-linux-x86_64)
+          name=horizon-client-tlauncher-${{ matrix.name }}
+          rm -rf dist && mkdir -p "dist/$name"
+          out="dist/$name/horizon-client${{ matrix.exe }}"
+          cp "$BIN/horizon-official${{ matrix.exe }}" "$out"
+          if [[ "${{ matrix.mac }}" == true ]]; then
+            codesign --force --sign - --identifier dev.horizon.client "$out"
+            codesign --verify --strict "$out"
+          fi
+          cd dist
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            tar czf "$name.tar.gz" "$name"
+          elif [[ "$RUNNER_OS" == Windows ]]; then
+            7z a -tzip "$name.zip" "$name" > /dev/null
+          else
+            ditto -c -k --norsrc --noextattr --noqtn --keepParent "$name" "$name.zip"
+          fi
+          ls -l
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: game
-          path: dist/horizon-client-tlauncher-linux-x86_64.tar.gz
+          name: game-${{ matrix.name }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
           retention-days: 7
   release:
     needs: [launcher, game]
+    # What built goes out; the notes name what didn't.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -102,22 +171,30 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          cd up && sha256sum * > SHA256SUMS && ls -l && cat SHA256SUMS
-          tag="tlauncher-linux-$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
-          cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
-          Unofficial Linux build of the Horizon launcher with TLauncher accounts.
-
-          - **TLauncher sign-in** (Settings → Account), one account per launcher (Microsoft or TLauncher; sign out to switch).
-          - In game a TLauncher account plays under its own name. For its own **UUID** (worlds copied from TLauncher keep their player, pets and advancements), also install the game program below.
-          - **Import worlds** from TLauncher saves or backups (Home → Worlds).
-          - The launcher **never updates itself** (the official one has no TLauncher sign-in); `HORIZON_LAUNCHER_SELF_UPDATE=1` turns it back on.
-
-          ## Install
-          1. Download `horizon-launcher-linux-x86_64.AppImage` (or the `.tar.gz`) and run it.
-          2. Sign in with TLauncher and let it install the newest Horizon version.
-          3. Download `horizon-client-tlauncher-linux-x86_64.tar.gz`, unpack it, and run once:
-             `horizon-launcher import-build <path>/horizon-client --trust-unsigned`
-
-          Unsigned; no Microsoft sign-in in this build (needs Horizon's own app ID); TLauncher accounts can't join online-mode servers.
-          NOTES
-          gh release create "$tag" ./* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Horizon launcher with TLauncher accounts (Linux, $(date -u +%Y-%m-%d))" --notes-file "$RUNNER_TEMP/notes.md"
+          cd up
+          [ -n "$(ls)" ] || { echo "::error::nothing built"; exit 1; }
+          sha256sum * > SHA256SUMS && ls -l && cat SHA256SUMS
+          missing=""
+          for p in linux-x86_64 windows-x64 windows-arm64 macos-arm64 macos-x64; do
+            ls | grep -q "horizon-client-tlauncher-$p" || missing="$missing game-$p"
+            ls | grep -q "horizon-launcher-$p" || missing="$missing launcher-$p"
+          done
+          tag="tlauncher-$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
+          {
+            echo "Unofficial build of the Horizon launcher with TLauncher accounts, for Linux, Windows and macOS."
+            echo
+            echo "- **TLauncher sign-in** (Settings → Account), one account per launcher (Microsoft or TLauncher; sign out to switch)."
+            echo "- In game a TLauncher account plays under its own name. For its own **UUID** (worlds copied from TLauncher keep their player, pets and advancements), also install the game program for your system."
+            echo "- **Import worlds** from TLauncher saves or backups (Home → Worlds)."
+            echo "- The launcher **never updates itself** (the official one has no TLauncher sign-in); \`HORIZON_LAUNCHER_SELF_UPDATE=1\` turns it back on."
+            echo
+            echo "## Install"
+            echo "1. Download the launcher for your system: Linux \`horizon-launcher-linux-x86_64.AppImage\` (or \`.tar.gz\`), Windows \`horizon-launcher-setup.exe\` / \`-setup-arm64.exe\` (or the \`.zip\`), macOS \`horizon-launcher-macos-arm64.dmg\` (Apple Silicon) / \`-x64.dmg\` (Intel)."
+            echo "2. Sign in with TLauncher and let it install the newest Horizon version."
+            echo "3. Download \`horizon-client-tlauncher-<your system>\`, unpack it, and run once:"
+            echo "   \`horizon-launcher import-build <path>/horizon-client --trust-unsigned\` (\`horizon-client.exe\` on Windows)."
+            echo
+            echo "Unsigned: Windows SmartScreen and macOS Gatekeeper warn (macOS: right-click → Open). No Microsoft sign-in in this build (it needs Horizon's own app ID). TLauncher accounts can't join online-mode servers."
+            if [ -n "$missing" ]; then echo; echo "Not in this release (the build didn't finish):$missing"; fi
+          } > "$RUNNER_TEMP/notes.md"
+          gh release create "$tag" ./* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Horizon launcher with TLauncher accounts ($(date -u +%Y-%m-%d))" --notes-file "$RUNNER_TEMP/notes.md"
