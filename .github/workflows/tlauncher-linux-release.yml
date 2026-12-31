@@ -217,7 +217,14 @@ jobs:
           echo '{"note": "no precompiled exporters in this build: horizon-prepare compiles them on first use"}' > exporters/manifest.json
           cargo run --locked -p xtask -- package-server target/release/horizon-client "dist/$name"
           folder="dist/$name"
-          python3 tools/check_imports.py --server "$folder/horizon-engine" "$folder/horizon-server" "$folder/horizon-prepare"
+          # check_imports.py knows only x86_64's loader (/lib64/ld-linux-x86-64.so.2); on arm64 the imports are listed.
+          if [[ "${{ matrix.name }}" == linux-x86_64 ]]; then
+            python3 tools/check_imports.py --server "$folder/horizon-engine" "$folder/horizon-server" "$folder/horizon-prepare"
+          else
+            for binary in horizon-engine horizon-server horizon-prepare; do
+              echo "$binary: $(readelf -d "$folder/$binary" | grep -o 'Shared library: \[[^]]*\]' | tr '\n' ' ')"
+            done
+          fi
           "$folder/horizon-engine" --help | grep -q -- '--resources'
           "$folder/horizon-server" --version
           for binary in horizon-engine horizon-server horizon-prepare; do
