@@ -171,9 +171,13 @@ jobs:
       matrix:
         include:
           - { name: linux-x86_64, os: ubuntu-22.04 }
-          - { name: linux-arm64, os: ubuntu-22.04-arm }
+          # GNU ld can't reach every call in the game's arm64 binary ("relocation truncated to fit:
+          # R_AARCH64_CALL26"); lld adds range-extension thunks.
+          - { name: linux-arm64, os: ubuntu-22.04-arm, rustflags: -C link-arg=-fuse-ld=lld, apt: lld }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
+    env:
+      RUSTFLAGS: ${{ matrix.rustflags }}
     steps:
       - name: Room on the disk
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
@@ -189,6 +193,9 @@ jobs:
         with:
           shared-key: tlauncher-server-${{ matrix.name }}
           cache-on-failure: true
+      - name: Linker
+        if: matrix.apt
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ${{ matrix.apt }}
       - name: Build horizon-server, horizon-prepare and the server build of the game
         run: |
           cargo build --release --locked -p horizon-prepare --bin horizon-prepare -p horizon-server --bin horizon-server
