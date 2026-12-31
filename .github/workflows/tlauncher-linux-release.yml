@@ -127,9 +127,13 @@ jobs:
           # The first Linux run's cache, under the name it was saved with.
           shared-key: ${{ matrix.name == 'linux-x86_64' && 'tlauncher-game-linux' || format('tlauncher-game-{0}', matrix.name) }}
           cache-on-failure: true
-      - name: ALSA and udev headers
+      # As upstream's game-build.yml: SDL3 (sdl3-sys builds it with CMake) needs the X11 headers too.
+      - name: Linux audio, input and SDL3 build dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev cmake \
+            libxcursor-dev libxi-dev libxrandr-dev libxss-dev libxtst-dev
       - name: Build the game
         run: cargo build --release --locked ${{ matrix.target && format('--target {0}', matrix.target) || '' }} -p horizon-official --bin horizon-official
       - name: Package
