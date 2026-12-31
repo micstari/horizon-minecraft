@@ -4,9 +4,10 @@ name: fork checks
 # dedicated-server Docker image (packaging/server/Dockerfile) without publishing it.
 on:
   pull_request:
-  # Every branch: a pull request with merge conflicts gets no pull_request run, and workflow_dispatch
-  # only works once this file is on main.
+  # main only: a branch with a pull request is checked by its pull_request run, not twice. A pull
+  # request with merge conflicts gets no pull_request run: start one by hand (workflow_dispatch).
   push:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
