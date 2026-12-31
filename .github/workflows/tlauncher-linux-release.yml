@@ -1,10 +1,13 @@
 name: tlauncher release
 # One-off, not for main: the launcher and the game program (horizon-official as horizon-client, for
-# `horizon-launcher import-build`) for Linux, Windows and macOS, built side by side with their
+# `horizon-launcher import-build`) for Linux x86_64, Windows x64 and macOS on Apple Silicon (plus the
+# standalone Linux server for x86_64 and arm64), built side by side with their
 # crates and build folders cached per platform, then one GitHub release with what built.
 on:
   push:
     branches: [tlauncher-release]
+  # A release from any branch, main included: Actions -> tlauncher release -> Run workflow.
+  workflow_dispatch:
   # Every job but the release itself, for a pull request that changes this workflow.
   pull_request:
     paths: [.github/workflows/tlauncher-linux-release.yml]
@@ -14,16 +17,14 @@ jobs:
   launcher:
     name: launcher ${{ matrix.name }}
     # A pull request that changes this workflow builds only the server.
-    if: github.event_name == 'push'
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
         include:
           - { name: linux-x86_64, os: ubuntu-22.04, binary: horizon-launcher, asset: horizon-launcher-linux-x86_64.tar.gz }
           - { name: windows-x64, os: windows-latest, binary: horizon-launcher.exe, asset: horizon-launcher-windows-x64.zip, setup: horizon-launcher-setup.exe, rustflags: -C target-feature=+crt-static }
-          - { name: windows-arm64, os: windows-11-vs2026-arm, target: aarch64-pc-windows-msvc, binary: horizon-launcher.exe, asset: horizon-launcher-windows-arm64.zip, setup: horizon-launcher-setup-arm64.exe, rustflags: -C target-feature=+crt-static }
           - { name: macos-arm64, os: macos-15, mac: true, mac_arch: arm64, binary: horizon-launcher }
-          - { name: macos-x64, os: macos-15, mac: true, mac_arch: x64, target: x86_64-apple-darwin, binary: horizon-launcher }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
@@ -92,16 +93,14 @@ jobs:
   game:
     name: game ${{ matrix.name }}
     # A pull request that changes this workflow builds only the server.
-    if: github.event_name == 'push'
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
         include:
           - { name: linux-x86_64, os: ubuntu-22.04 }
           - { name: windows-x64, os: windows-latest, exe: .exe, rustflags: -C target-feature=+crt-static }
-          - { name: windows-arm64, os: windows-11-vs2026-arm, exe: .exe, target: aarch64-pc-windows-msvc, rustflags: -C target-feature=+crt-static }
           - { name: macos-arm64, os: macos-15, mac: true }
-          - { name: macos-x64, os: macos-15, mac: true, target: x86_64-apple-darwin }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     env:
@@ -224,7 +223,7 @@ jobs:
   release:
     needs: [launcher, game, server]
     # What built goes out; the notes name what didn't. Never from a pull request.
-    if: ${{ !cancelled() && github.event_name == 'push' }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -243,7 +242,7 @@ jobs:
           [ -n "$(ls)" ] || { echo "::error::nothing built"; exit 1; }
           sha256sum * > SHA256SUMS && ls -l && cat SHA256SUMS
           missing=""
-          for p in linux-x86_64 windows-x64 windows-arm64 macos-arm64 macos-x64; do
+          for p in linux-x86_64 windows-x64 macos-arm64; do
             ls | grep -q "horizon-client-tlauncher-$p" || missing="$missing game-$p"
             ls | grep -q "horizon-launcher-$p" || missing="$missing launcher-$p"
           done
@@ -252,7 +251,7 @@ jobs:
           done
           tag="tlauncher-$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
           {
-            echo "Unofficial build of the Horizon launcher with TLauncher accounts, for Linux, Windows and macOS."
+            echo "Unofficial build of the Horizon launcher with TLauncher accounts, for Linux x86_64, Windows x64 and macOS on Apple Silicon, plus a standalone Linux server (x86_64 and arm64)."
             echo
             echo "- **TLauncher sign-in** (Settings → Account), one account per launcher (Microsoft or TLauncher; sign out to switch)."
             echo "- In game a TLauncher account plays under its own name. For its own **UUID** (worlds copied from TLauncher keep their player, pets and advancements), also install the game program for your system."
@@ -260,7 +259,7 @@ jobs:
             echo "- The launcher **never updates itself** (the official one has no TLauncher sign-in); \`HORIZON_LAUNCHER_SELF_UPDATE=1\` turns it back on."
             echo
             echo "## Install"
-            echo "1. Download the launcher for your system: Linux \`horizon-launcher-linux-x86_64.AppImage\` (or \`.tar.gz\`), Windows \`horizon-launcher-setup.exe\` / \`-setup-arm64.exe\` (or the \`.zip\`), macOS \`horizon-launcher-macos-arm64.dmg\` (Apple Silicon) / \`-x64.dmg\` (Intel)."
+            echo "1. Download the launcher for your system: Linux \`horizon-launcher-linux-x86_64.AppImage\` (or \`.tar.gz\`), Windows x64 \`horizon-launcher-setup.exe\` (or the \`.zip\`), macOS on Apple Silicon \`horizon-launcher-macos-arm64.dmg\`."
             echo "2. Sign in with TLauncher and let it install the newest Horizon version."
             echo "3. Download \`horizon-client-tlauncher-<your system>\`, unpack it, and run once:"
             echo "   \`horizon-launcher import-build <path>/horizon-client --trust-unsigned\` (\`horizon-client.exe\` on Windows)."
