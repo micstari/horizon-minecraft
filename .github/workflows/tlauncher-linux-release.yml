@@ -188,6 +188,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
         with:
           toolchain: ${{ steps.rust.outputs.version }}
+          components: rust-src
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: tlauncher-server-${{ matrix.name }}
@@ -199,11 +201,20 @@ jobs:
         run: |
           cargo build --release --locked -p horizon-prepare --bin horizon-prepare -p horizon-server --bin horizon-server
           cargo build --release --locked -p horizon-game --no-default-features --bin horizon-client
+          # The shared wasm standard library native mods link against, beside the engine (xtask requires it).
+          cargo run --locked -p cargo-horizon-mod -- wasm-std target/release/horizon-wasm-std.wasm
       - name: Package
         run: |
           set -euo pipefail
           name=horizon-server-${{ matrix.name }}
           rm -rf dist && mkdir -p dist
+          # Upstream ships exporters compiled against the pinned Minecraft jars from its private CI data, which
+          # this fork doesn't have. A bundle without classes is never valid for horizon-prepare
+          # (exporters::valid), so it compiles the exporters from the shipped sources on the first prepare,
+          # with the JDK 25 that preparing needs anyway. Servers given an already prepared 26.4.1 folder
+          # never run them.
+          mkdir -p exporters
+          echo '{"note": "no precompiled exporters in this build: horizon-prepare compiles them on first use"}' > exporters/manifest.json
           cargo run --locked -p xtask -- package-server target/release/horizon-client "dist/$name"
           folder="dist/$name"
           python3 tools/check_imports.py --server "$folder/horizon-engine" "$folder/horizon-server" "$folder/horizon-prepare"
@@ -267,7 +278,7 @@ jobs:
             echo "## Dedicated server (Linux x86_64 and arm64)"
             echo "\`horizon-server-linux-x86_64.tar.gz\` / \`horizon-server-linux-arm64.tar.gz\`: \`horizon-server\`, \`horizon-prepare\` and the server build of the game, no Java needed (glibc 2.35+: Debian 12, Ubuntu 22.04 and newer)."
             echo "Unpack it (\`tar xzf horizon-server-linux-<arch>.tar.gz\`), then in a folder for the server run \`<unpacked>/horizon-server init\` and \`<unpacked>/horizon-server run\`."
-            echo "It needs prepared Minecraft 26.4.1 game files (\`horizon-prepare --prepare --server-jar server.jar\`, or copy a prepared \`26.4.1\` folder: docs/hosting.md). Microsoft accounts are checked by default; for TLauncher and offline players run \`horizon-server init --offline --whitelist --player NAME\` (or set \`online_mode = false\` in \`server.toml\`) and keep the whitelist on."
+            echo "It needs prepared Minecraft 26.4.1 game files: copy a prepared \`26.4.1\` folder (docs/hosting.md), or run \`horizon-prepare --prepare --server-jar server.jar\` with a JDK 25 (its first run also compiles Horizon's exporters, which this build doesn't ship precompiled). Microsoft accounts are checked by default; for TLauncher and offline players run \`horizon-server init --offline --whitelist --player NAME\` (or set \`online_mode = false\` in \`server.toml\`) and keep the whitelist on."
             echo
             echo "Unsigned: Windows SmartScreen and macOS Gatekeeper warn (macOS: right-click → Open). No Microsoft sign-in in this build (it needs Horizon's own app ID). TLauncher accounts can't join online-mode servers."
             if [ -n "$missing" ]; then echo; echo "Not in this release (the build didn't finish):$missing"; fi
