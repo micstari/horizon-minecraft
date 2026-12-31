@@ -6,9 +6,12 @@
 #   docker run -d --name horizon -p 25565:25565 --stop-timeout 180 \
 #     -v horizon-data:/data \
 #     -v /path/to/.local/horizon-client/26.4.1:/opt/horizon/.local/horizon-client/26.4.1:ro \
-#     -e HORIZON_EULA=true -e HORIZON_WHITELIST=true -e HORIZON_PLAYERS=Alex,Steve -e HORIZON_OP=Alex \
+#     -e HORIZON_EULA=true -e HORIZON_PLAYERS=Alex,Steve -e HORIZON_OP=Alex \
 #     horizon-server
 #
+# The image defaults to HORIZON_ONLINE=false with HORIZON_WHITELIST=true: players' Minecraft accounts are not
+# checked (offline and TLauncher accounts can join), so only the names listed in HORIZON_PLAYERS (or added later
+# with `horizon-server whitelist add NAME`) get in. Pass -e HORIZON_ONLINE=true to check Microsoft accounts.
 # HORIZON_EULA=true accepts the Minecraft EULA (https://aka.ms/MinecraftEULA) for this server. The first
 # start writes /data/server.toml from HORIZON_* (EULA, WORLD, SEED, PORT, WHITELIST, PLAYERS, OP); later
 # starts use the file. Manage it with `docker exec horizon horizon-server status|cmd|backup|logs ...`.
@@ -28,7 +31,9 @@ RUN useradd --system --home-dir /data --shell /usr/sbin/nologin horizon \
     && chown horizon:horizon /data
 COPY --from=build /out/ /opt/horizon/
 ENV PATH=/opt/horizon:$PATH \
-    HORIZON_NO_AUDIO=1
+    HORIZON_NO_AUDIO=1 \
+    HORIZON_ONLINE=false \
+    HORIZON_WHITELIST=true
 WORKDIR /data
 VOLUME /data
 EXPOSE 25565

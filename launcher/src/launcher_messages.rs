@@ -269,6 +269,11 @@ impl Launcher {
                     #[cfg(target_os = "linux")]
                     self.clear_storage_note(&account.uuid);
                     self.sign_in_target = None;
+                    // The TLauncher form has done its part.
+                    if self.tlauncher.active {
+                        self.tlauncher.open = false;
+                        self.tlauncher.password.set(String::new());
+                    }
                     self.replace_accounts(Accounts::load());
                     self.load_profile_heads();
                     self.load_auth_statuses(false);

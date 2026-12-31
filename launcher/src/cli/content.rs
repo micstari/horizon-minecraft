@@ -229,6 +229,20 @@ pub(super) fn worlds(action: WorldsCmd, as_json: bool) -> Result<(), String> {
                 false => println!("Copied to {} ({})", copy.name, copy.folder),
             }
         }
+        WorldsCmd::Import { path, instance } => {
+            let home = home(instance)?;
+            let imported = worlds::import(&home, &path)?;
+            match as_json {
+                true => json(value(&imported)),
+                false => println!(
+                    "{}",
+                    trf(
+                        "Imported {name} ({folder})",
+                        &[("name", &imported.name), ("folder", &imported.folder)]
+                    )
+                ),
+            }
+        }
         WorldsCmd::Delete { world, instance } => {
             let home = home(instance)?;
             let w = worlds::find(&home, &world)?;

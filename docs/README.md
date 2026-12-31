@@ -102,6 +102,7 @@ To play, use [the launcher](../launcher/README.md); the project site is [playhor
 - [The launcher's mod browser](mod-browser.md): searching Modrinth and the Horizon registry with compatibility and checksum checks.
 - [Launcher resource preparation](launcher-preparation.md): compiling Java exporter classes into release bundles and verifying assets against `research-lock.json`.
 - [Microsoft account sign-in](microsoft-account.md): OAuth device-code sign-in, online-mode servers, and the ownership gate.
+- [TLauncher accounts](tlauncher-accounts.md): TLauncher sign-in for singleplayer and LAN, downloads without Microsoft, worlds under the account's UUID, and importing TLauncher worlds.
 - [Nix and NixOS](nix.md): flake packages (server, engine, prepare, client, launcher) and the `services.horizon-server` NixOS module.
 - [Windows allocators](windows-allocators.md): mimalloc defaults, optional `windows-segment-heap`, and manifest validation.
 - [Windows ARM64](windows-arm64.md): building, cross-compiling, and packaging native `aarch64-pc-windows-msvc` binaries.

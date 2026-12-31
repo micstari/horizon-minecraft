@@ -1096,6 +1096,7 @@ impl Launcher {
             None => catalogue,
         };
         let account = account::Account {
+            provider: Default::default(),
             uuid: "00000000000000000000000000000001".into(),
             name: "Preview".into(),
             skin: None,

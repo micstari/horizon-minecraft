@@ -42,7 +42,7 @@ impl Launcher {
         let home = self.selected_instance()?.home.clone();
         self.load_worlds(home.clone(), cx);
         let list = self.worlds.list.clone();
-        let mut body = div().flex().flex_col();
+        let mut body = div().flex().flex_col().child(self.world_import_buttons(cx));
         // What the last back up, copy or delete did, where the mockup's toast would say it.
         match self.worlds.done.clone() {
             Some(Ok((message, zip))) => {

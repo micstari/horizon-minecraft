@@ -1,0 +1,103 @@
+name: fork checks
+# The fork's own CI on GitHub-hosted runners: upstream's ci.yml runs on Blacksmith and self-hosted
+# runners this fork doesn't have. Compiles and tests what the TLauncher changes touch, and builds the
+# dedicated-server Docker image (packaging/server/Dockerfile) without publishing it.
+on:
+  pull_request:
+  # Every branch: a pull request with merge conflicts gets no pull_request run, and workflow_dispatch
+  # only works once this file is on main.
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: fork-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  launcher:
+    name: launcher (fmt, tests)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: launcher
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: stable
+          components: rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: launcher
+          shared-key: fork-checks-launcher
+          cache-on-failure: true
+      - name: Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libfontconfig-dev libvulkan-dev libasound2-dev libudev-dev
+      - run: cargo fmt -- --check
+      - run: cargo test --locked
+      - name: It has TLauncher sign-in
+        run: cargo run --locked --quiet -- account --help | grep -q tlauncher
+
+  game:
+    name: game (fmt, check, tests)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - name: Room on the disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: rust
+        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+          components: rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: fork-checks-game
+          cache-on-failure: true
+      - name: ALSA and udev headers
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev
+      - run: cargo fmt --all -- --check
+      - name: Check the crates the TLauncher changes touch
+        run: cargo check --locked -p horizon-client -p horizon-client-render -p horizon-addresses -p horizon-server
+      - name: Their tests
+        run: cargo test --locked -p horizon-client-render -p horizon-addresses -p horizon-server
+
+  server-image:
+    name: server Docker image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - name: Room on the disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      # Built and loaded here only: no image is pushed anywhere.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: packaging/server/Dockerfile
+          tags: horizon-server:ci
+          load: true
+          push: false
+          cache-from: type=gha,scope=server-image
+          cache-to: type=gha,scope=server-image,mode=max
+      - name: The image's programs and defaults
+        run: |
+          set -euo pipefail
+          docker run --rm horizon-server:ci horizon-server --help > /dev/null
+          docker run --rm horizon-server:ci sh -c 'test -x /opt/horizon/horizon-engine'
+          env=$(docker image inspect horizon-server:ci --format '{{join .Config.Env " "}}')
+          echo "$env"
+          echo "$env" | grep -q 'HORIZON_ONLINE=false'
+          echo "$env" | grep -q 'HORIZON_WHITELIST=true'

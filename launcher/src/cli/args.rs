@@ -121,6 +121,9 @@ pub(super) enum AccountCmd {
         #[arg(long = "for")]
         target: Option<String>,
     },
+    /// Sign in with a TLauncher account (tlauncher.org): asks for its username, then its password
+    /// without showing it. It plays singleplayer and LAN, never online-mode servers
+    Tlauncher,
     /// Renew an account's session now, even when its access token is still fresh
     Refresh { who: String },
     /// Sign out and remove this account's tokens from the launcher's secrets file on macOS or its credential store on other systems
@@ -410,6 +413,15 @@ pub(super) enum WorldsCmd {
     /// Copy a world beside it, as "<name> (1)"
     Copy {
         world: String,
+        #[arg(long)]
+        instance: Option<String>,
+    },
+    /// Import a world from outside the instance: a world folder (TLauncher's saves/<world>), or a
+    /// zip of one (a TLauncher or Make Backup backup). The source is only read; the copy is named
+    /// "<name> (1)" when the name is taken
+    Import {
+        /// The world folder or zip
+        path: PathBuf,
         #[arg(long)]
         instance: Option<String>,
     },

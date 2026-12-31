@@ -786,7 +786,9 @@ impl Game<'_> {
         );
         // `IntegratedServer.forceSynchronousWrites`.
         horizon_world::region::set_sync_chunk_writes(self.settings.file.bool("syncChunkWrites"));
-        let auth = horizon_client::auth::current();
+        // Sessionless (a TLauncher account) included: its worlds belong to its own UUID, as in
+        // TLauncher, so a world copied from there keeps its player, pets and advancements.
+        let auth = horizon_client::auth::player();
         let player = auth
             .as_ref()
             .map_or_else(|| self.options.player_name(), |a| a.name.clone());
@@ -844,7 +846,8 @@ impl Game<'_> {
             create: create.cloned(),
             owner,
             player: player.clone(),
-            owner_profile: auth.as_ref().map(|a| {
+            // A sessionless account has no profile at the session server to fetch.
+            owner_profile: auth.as_ref().filter(|a| !a.sessionless()).map(|a| {
                 let id = a.uuid;
                 Arc::new(OwnerProfile::new(move || {
                     horizon_client::skins::fetch_own_properties(id)
@@ -1449,6 +1452,12 @@ impl Game<'_> {
             integrated: true,
         };
         let owner = launch.owner;
+        // Without a session the world opens to the LAN in offline mode: the owner's name stays
+        // theirs there, even when their UUID is not the one it gives (a TLauncher account).
+        let owner_name = launch
+            .owner_profile
+            .is_none()
+            .then(|| offline_uuid(&launch.player));
         let published = flags.clone();
         let local_players = flags.clone();
         let online = horizon_client::lan::OnlineMode::lan();
@@ -1479,7 +1488,7 @@ impl Game<'_> {
             })),
             gate: Some(Arc::new(move |address, uuid, _| {
                 refused(
-                    uuid == owner,
+                    uuid == owner || Some(uuid) == owner_name,
                     published.published.load(Ordering::Relaxed) != 0,
                     published.split_players.lock().unwrap().contains(&uuid),
                     address == horizon_client::lan::conn::MEMORY_ADDRESS,

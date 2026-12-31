@@ -14,6 +14,7 @@
 //! build time, or at run time to override it. Without one, sign-in says it is not configured.
 pub mod session;
 mod storage;
+pub mod tlauncher;
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -33,6 +34,8 @@ const DOES_NOT_OWN: &str = "This account doesn't own Minecraft: Java Edition.";
 const OTHER_PROFILE: &str =
     "The Microsoft account now has another Minecraft profile. Sign in again.";
 const SIGN_IN_AGAIN: &str = "Your Microsoft sign-in expired. Sign in again.";
+/// What a Java instance says when only TLauncher accounts are signed in.
+const JAVA_NEEDS_MICROSOFT: &str = "TLauncher accounts play Horizon, not Minecraft: Java Edition. Sign in with a Microsoft account for Java instances.";
 /// The Minecraft token is renewed when it has less than this left: the game uses it for the
 /// whole session, so Play renews one with less.
 const RENEW_BEFORE: u64 = 3600;
@@ -63,6 +66,10 @@ pub struct Endpoints {
     pub xsts: String,
     /// api.minecraftservices.com.
     pub minecraft: String,
+    /// TLauncher's Yggdrasil-shaped authentication (`…/authenticate`, `…/refresh`).
+    pub tlauncher: String,
+    /// TLauncher's skins by name (`…/<name>`).
+    pub tlauncher_textures: String,
 }
 
 impl Endpoints {
@@ -73,11 +80,18 @@ impl Endpoints {
             .ok()
             .filter(|_| cfg!(debug_assertions))
             .unwrap_or_else(|| "https://login.microsoftonline.com/consumers/oauth2/v2.0".into());
+        // Development builds only, as above: TLauncher's sign-in against a local mock.
+        let tlauncher = std::env::var("HORIZON_TLAUNCHER_ENDPOINT")
+            .ok()
+            .filter(|_| cfg!(debug_assertions))
+            .unwrap_or_else(|| tlauncher::AUTH.into());
         Self {
             microsoft,
             xbox_user: "https://user.auth.xboxlive.com/user/authenticate".into(),
             xsts: "https://xsts.auth.xboxlive.com/xsts/authorize".into(),
             minecraft: "https://api.minecraftservices.com".into(),
+            tlauncher,
+            tlauncher_textures: tlauncher::TEXTURES.into(),
         }
     }
 }
@@ -815,9 +829,21 @@ fn owns_game(ep: &Endpoints, token: &str) -> Result<bool, ServiceError> {
         }))
 }
 
+/// Who signed an account in: Microsoft (the default, as for accounts saved before TLauncher
+/// sign-in existed) or TLauncher (tlauncher.org), whose accounts play singleplayer and LAN only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Provider {
+    #[default]
+    Microsoft,
+    Tlauncher,
+}
+
 /// A Minecraft profile, as the launcher shows and remembers it (no secrets).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Account {
+    #[serde(default)]
+    pub provider: Provider,
     /// The profile UUID without dashes.
     pub uuid: String,
     pub name: String,
@@ -826,6 +852,20 @@ pub struct Account {
     pub skin: Option<(String, String)>,
     #[serde(default)]
     pub cape: Option<String>,
+}
+
+impl Account {
+    /// The account's key in the keychain and in `selected`: its UUID for Microsoft, `tl<uuid>`
+    /// for TLauncher, so the two never share secrets even for one UUID.
+    pub fn key(&self) -> String {
+        match self.provider {
+            Provider::Microsoft => self.uuid.clone(),
+            Provider::Tlauncher => format!("tl{}", self.uuid),
+        }
+    }
+    pub fn is_tlauncher(&self) -> bool {
+        self.provider == Provider::Tlauncher
+    }
 }
 
 /// The Minecraft profile, or none if the service returned HTTP 404 for this sign-in.
@@ -859,6 +899,7 @@ fn profile(ep: &Endpoints, token: &str) -> Result<Option<Account>, ServiceError>
             .cloned()
     };
     Ok(Some(Account {
+        provider: Provider::Microsoft,
         uuid: uuid.replace('-', "").to_lowercase(),
         name,
         skin: active("skins").and_then(|s| {
@@ -876,6 +917,10 @@ fn profile(ep: &Endpoints, token: &str) -> Result<Option<Account>, ServiceError>
 /// What the launcher saves for one account.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Secrets {
+    /// Whose tokens these are. For TLauncher, `refresh_token` is its client token and
+    /// `minecraft_token` its access token: launcher-only, never handed to the game.
+    #[serde(default)]
+    provider: Provider,
     refresh_token: String,
     #[serde(default)]
     sign_in_required: bool,
@@ -937,6 +982,7 @@ impl Secrets {
     /// A sign-in that just passed the ownership check.
     fn new(refresh_token: String, mc: Minecraft) -> Self {
         Self {
+            provider: Provider::Microsoft,
             refresh_token,
             sign_in_required: false,
             minecraft_token: mc.token,
@@ -1040,6 +1086,9 @@ fn check_with(
     force: bool,
     progress: &dyn Fn(session::Phase),
 ) -> Check {
+    if account.provider == Provider::Tlauncher {
+        return tlauncher::check(ep, account, secrets, force, progress);
+    }
     if secrets.sign_in_required {
         return Check::NoAnswer(SIGN_IN_AGAIN.into(), secrets);
     }
@@ -2414,7 +2463,7 @@ pub fn in_secrets_file() -> bool {
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Accounts {
     pub accounts: Vec<Account>,
-    /// The UUID of the account the game starts with; none: the first one.
+    /// The key ([`Account::key`]) of the account the game starts with; none: the first one.
     pub selected: Option<String>,
     /// Offline names an older launcher kept (`offline`), read only so that the next save also
     /// deletes their skins and capes (`skins/<name>.png`, `skins/<name>.cape.png`). Its
@@ -2423,10 +2472,11 @@ pub struct Accounts {
     old_offline: Vec<String>,
 }
 
-/// The secrets an account keeps in `store`, if it still has them there.
-fn secrets_in(store: &dyn SecretStore, uuid: &str) -> Option<Secrets> {
+/// The secrets an account keeps in `store` under its `key` ([`Account::key`]), if it still has
+/// them there.
+fn secrets_in(store: &dyn SecretStore, key: &str) -> Option<Secrets> {
     store
-        .get(uuid)
+        .get(key)
         .ok()
         .flatten()
         .and_then(|s| serde_json::from_str(&s).ok())
@@ -2501,14 +2551,14 @@ impl Accounts {
                 saved
                     .accounts
                     .iter()
-                    .find(|s| s.uuid == a.uuid)
+                    .find(|s| s.key() == a.key())
                     .is_none_or(|s| s == a)
             })
             && !(saved.selected().is_none()
                 && self
                     .selected
                     .as_ref()
-                    .is_some_and(|u| saved.accounts.iter().any(|a| &a.uuid == u)));
+                    .is_some_and(|u| saved.accounts.iter().any(|a| &a.key() == u)));
         if unchanged {
             return Ok(());
         }
@@ -2521,20 +2571,26 @@ impl Accounts {
             saved.selected = self
                 .selected
                 .clone()
-                .filter(|u| saved.accounts.iter().any(|a| &a.uuid == u));
+                .filter(|u| saved.accounts.iter().any(|a| &a.key() == u));
         }
         saved.save_to(path)
     }
     pub fn selected(&self) -> Option<&Account> {
-        let uuid = self.selected.as_ref()?;
-        self.accounts.iter().find(|a| &a.uuid == uuid)
+        let key = self.selected.as_ref()?;
+        self.accounts.iter().find(|a| &a.key() == key)
     }
-    /// Find an account by name (any case) or UUID (with or without dashes).
+    /// Find an account by its key ([`Account::key`]), name (any case) or UUID (with or without
+    /// dashes). A key wins, so `tl<uuid>` names the TLauncher account where both share a UUID.
     pub fn find(&self, who: &str) -> Option<&Account> {
         let undashed = who.replace('-', "").to_lowercase();
         self.accounts
             .iter()
-            .find(|a| a.name.eq_ignore_ascii_case(who) || a.uuid == undashed)
+            .find(|a| a.key() == undashed)
+            .or_else(|| {
+                self.accounts
+                    .iter()
+                    .find(|a| a.name.eq_ignore_ascii_case(who) || a.uuid == undashed)
+            })
     }
     /// Keep a new or renewed account, its secrets in the store, and select it.
     pub fn add(
@@ -2554,11 +2610,11 @@ impl Accounts {
         secrets: &Secrets,
     ) -> Result<(), String> {
         store.set(
-            &account.uuid,
+            &account.key(),
             &serde_json::to_string(secrets).map_err(|e| e.to_string())?,
         )?;
-        self.selected = Some(account.uuid.clone());
-        match self.accounts.iter_mut().find(|a| a.uuid == account.uuid) {
+        self.selected = Some(account.key());
+        match self.accounts.iter_mut().find(|a| a.key() == account.key()) {
             Some(a) => *a = account,
             None => self.accounts.push(account),
         }
@@ -2571,16 +2627,17 @@ impl Accounts {
         // item, without waiting for any other keychain reads.
         let selected = self.selected();
         if let Some(account) = selected {
-            if secrets_in(store, &account.uuid).is_some_and(|s| s.owns) {
+            if secrets_in(store, &account.key()).is_some_and(|s| s.owns) {
                 return true;
             }
         }
-        let rest: Vec<&str> = self
+        let keys: Vec<String> = self
             .accounts
             .iter()
             .filter(|a| Some(*a) != selected)
-            .map(|a| a.uuid.as_str())
+            .map(Account::key)
             .collect();
+        let rest: Vec<&str> = keys.iter().map(String::as_str).collect();
         if rest.is_empty() {
             return false;
         }
@@ -2591,48 +2648,49 @@ impl Accounts {
         store.any_matching(&rest, &mut owns)
     }
 
-    /// Plays as the signed-in account `uuid`.
-    pub fn play_as(&mut self, uuid: &str) -> Result<(), String> {
-        if !self.accounts.iter().any(|a| a.uuid == uuid) {
-            return Err("That account isn't signed in.".into());
-        }
-        self.selected = Some(uuid.to_string());
+    /// Plays as the signed-in account `who`: its key, UUID or name ([`Self::find`]).
+    pub fn play_as(&mut self, who: &str) -> Result<(), String> {
+        let key = self
+            .find(who)
+            .map(Account::key)
+            .ok_or("That account isn't signed in.")?;
+        self.selected = Some(key);
         Ok(())
     }
 
     /// A renewed profile (its name or skin changed) in place of the old one; who plays stays.
     fn update(&mut self, account: Account) {
-        if let Some(a) = self.accounts.iter_mut().find(|a| a.uuid == account.uuid) {
+        if let Some(a) = self.accounts.iter_mut().find(|a| a.key() == account.key()) {
             *a = account;
         }
     }
 
     /// Sign out: the secrets leave the keychain, the account `accounts.json` as it is once the
     /// accounts' lock is ours, so a sign-in or sign-out made during the wait stays. Returns the
-    /// list as saved. Waits for the lock: call off the UI thread.
-    pub fn sign_out(store: &dyn SecretStore, uuid: &str) -> Result<Self, String> {
-        Self::sign_out_from(store, uuid, &Self::path())
+    /// list as saved. `key`: [`Account::key`]. Waits for the lock: call off the UI thread.
+    pub fn sign_out(store: &dyn SecretStore, key: &str) -> Result<Self, String> {
+        Self::sign_out_from(store, key, &Self::path())
     }
     pub(crate) fn sign_out_from(
         store: &dyn SecretStore,
-        uuid: &str,
+        key: &str,
         path: &Path,
     ) -> Result<Self, String> {
         let _operation = session::lock(store)?;
         // Not `load_from`: a list that can't be read would be saved back as an empty one.
         let mut accounts = Self::read_from(path)?;
-        accounts.remove(store, uuid)?;
+        accounts.remove(store, key)?;
         accounts.save_to(path)?;
         Ok(accounts)
     }
 
     /// [`Self::sign_out`]'s change to the list; the caller holds the accounts' lock.
-    fn remove(&mut self, store: &dyn SecretStore, uuid: &str) -> Result<(), String> {
-        store.delete(uuid)?;
-        self.accounts.retain(|a| a.uuid != uuid);
-        if self.selected.as_deref() == Some(uuid) {
+    fn remove(&mut self, store: &dyn SecretStore, key: &str) -> Result<(), String> {
+        store.delete(key)?;
+        self.accounts.retain(|a| a.key() != key);
+        if self.selected.as_deref() == Some(key) {
             // Whom Play would start as ([`launch_for_game`]), so that the window shows them.
-            self.selected = self.accounts.first().map(|a| a.uuid.clone());
+            self.selected = self.accounts.first().map(Account::key);
         }
         Ok(())
     }
@@ -2767,7 +2825,7 @@ fn launch_inner(
 ) -> Result<Launch, NoOwner> {
     let selected = accounts.selected.clone();
     let mut order = accounts.accounts.clone();
-    order.sort_by_key(|a| Some(&a.uuid) != selected.as_ref());
+    order.sort_by_key(|a| Some(a.key()) != selected);
     let mut pass = Launch::default();
     let mut owned = false;
     let mut unreadable = None;
@@ -2775,10 +2833,10 @@ fn launch_inner(
         if owned {
             break;
         }
-        let plays = Some(&account.uuid) == selected.as_ref();
+        let plays = Some(account.key()) == selected;
         let mut operation = session::lock_within(store, Some(Duration::ZERO));
         let busy = |op: &Result<_, String>| matches!(op, Err(e) if e == session::BUSY);
-        let read_kept = || store.get(&account.uuid);
+        let read_kept = || store.get(&account.key());
         let mut kept = read_kept();
         // One moment decides trust: a later `now()` in the check beside the lock holder must not
         // find the margin crossed and renew unlocked (its rotated refresh token then unsaved).
@@ -2866,7 +2924,7 @@ fn launch_inner(
         if after != before && !beside {
             if let Some(text) = after {
                 // The game still starts; the player hears why the next launch may ask again.
-                if let Err(e) = store.set(&account.uuid, &text) {
+                if let Err(e) = store.set(&account.key(), &text) {
                     let said = unsaved_notice(&account.name, &e.to_string());
                     note_unsaved(said.clone());
                     pass.unsaved = Some(said);
@@ -2893,7 +2951,7 @@ pub fn launch_for_game(
     accounts: &mut Accounts,
 ) -> Result<Launch, NoOwner> {
     if accounts.selected().is_none() {
-        accounts.selected = accounts.accounts.first().map(|a| a.uuid.clone());
+        accounts.selected = accounts.accounts.first().map(Account::key);
     }
     let pass = launch(ep, client_id, store, accounts)?;
     // This pass's verdict first: a session means the services just said the
@@ -2905,7 +2963,7 @@ pub fn launch_for_game(
         || (pass.offline.as_deref() != Some(DOES_NOT_OWN)
             && accounts
                 .selected()
-                .and_then(|a| secrets_in(store, &a.uuid))
+                .and_then(|a| secrets_in(store, &a.key()))
                 .is_some_and(|s| s.owns));
     if owns {
         Ok(pass)
@@ -2956,13 +3014,22 @@ fn new_session_file(
         "session-{}.json",
         name.iter().map(|b| format!("{b:02x}")).collect::<String>()
     ));
-    let body = json!({
-        "name": account.name,
-        "uuid": account.uuid,
-        "access_token": secrets.minecraft_token,
-        "user_type": "msa",
-        "xuid": secrets.xuid,
-    });
+    // TLauncher has no session service: its token stays in the launcher, and the game gets only
+    // who plays (singleplayer and LAN under the account's own UUID).
+    let body = match account.provider {
+        Provider::Tlauncher => json!({
+            "name": account.name,
+            "uuid": account.uuid,
+            "user_type": "tlauncher",
+        }),
+        Provider::Microsoft => json!({
+            "name": account.name,
+            "uuid": account.uuid,
+            "access_token": secrets.minecraft_token,
+            "user_type": "msa",
+            "xuid": secrets.xuid,
+        }),
+    };
     Ok((path, body.to_string()))
 }
 
@@ -3089,15 +3156,25 @@ fn accept_sign_in(
         return Err("Sign-in cancelled.".into());
     }
     if let Some(expected) = expected {
-        if expected.uuid != account.uuid {
+        if expected.key() != account.key() {
             return Err(format!(
                 "Signed in as {} instead of {}. Use the Microsoft account for {} and try again.",
                 account.name, expected.name, expected.name
             ));
         }
-        if accounts.find(&expected.uuid).is_none() {
+        if accounts.find(&expected.key()).is_none() {
             return Err("That account was signed out while sign-in was in progress. Add it again to continue.".into());
         }
+    }
+    // One account per launcher, Microsoft or TLauncher: a new one waits until the one here signs
+    // out. An account already here signing in again (its sign-in expired) replaces itself, also
+    // where a launcher from before this rule kept several.
+    let new = !accounts.accounts.iter().any(|a| a.key() == account.key());
+    if let Some(other) = accounts.accounts.first().filter(|_| new) {
+        return Err(crate::i18n::trf(
+            "The launcher keeps one account: sign out of {name} first.",
+            &[("name", &other.name)],
+        ));
     }
     let selected = accounts.selected.clone();
     progress(session::Phase::Saving);
@@ -3176,6 +3253,59 @@ impl SignIn {
         });
         Self { state, cancel }
     }
+    /// A TLauncher sign-in (docs/tlauncher-accounts.md). The password lives in this thread only,
+    /// for the one request that signs in: never in the state, a log or an error.
+    pub fn start_tlauncher(username: String, password: String) -> Self {
+        Self::start_tlauncher_with(
+            Endpoints::live(),
+            username,
+            password,
+            store(),
+            Accounts::path(),
+        )
+    }
+
+    fn start_tlauncher_with(
+        ep: Endpoints,
+        username: String,
+        password: String,
+        store: &'static dyn SecretStore,
+        path: PathBuf,
+    ) -> Self {
+        use std::sync::atomic::Ordering;
+        let state =
+            std::sync::Arc::new(Mutex::new(SignInState::Working(session::Phase::Tlauncher)));
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (thread_state, thread_cancel) = (state.clone(), cancel.clone());
+        std::thread::spawn(move || {
+            let set = |s| *thread_state.lock().unwrap_or_else(|e| e.into_inner()) = s;
+            let result = (|| {
+                if crate::backend::replaced_while_running() {
+                    return Err(MACOS_LAUNCHER_RESTART.into());
+                }
+                let signed_in = tlauncher::authenticate(&ep, &username, &password);
+                drop(password);
+                let (account, secrets) = signed_in?;
+                let progress = |phase| set(SignInState::Working(phase));
+                progress(session::Phase::Queued);
+                let _operation = session::lock(store)?;
+                let mut accounts = Accounts::load_from(&path);
+                accept_sign_in(
+                    &mut accounts,
+                    store,
+                    None,
+                    account.clone(),
+                    &secrets,
+                    &|| thread_cancel.load(Ordering::Relaxed),
+                    &progress,
+                )?;
+                accounts.save_to(&path)?;
+                Ok(account)
+            })();
+            set(SignInState::Done(result));
+        });
+        Self { state, cancel }
+    }
     pub fn state(&self) -> SignInState {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
@@ -3197,6 +3327,10 @@ pub struct GameSession {
     /// The account that plays on its kept ownership answer ([`Launch::recheck`]): ask again once
     /// the game runs.
     pub recheck: Option<String>,
+    /// A TLauncher account's name, for the game's `--name`: a game that can't read its
+    /// sessionless session (an official build from before TLauncher sign-in) still plays under
+    /// the account's name, not a made-up offline one.
+    pub name: Option<String>,
 }
 
 /// The owner gate for the game about to start, then the selected account's session in a file
@@ -3212,7 +3346,7 @@ pub fn session_for_game(game_home: &Path) -> Result<GameSession, NoOwner> {
     let env = split_sessions(
         game_home,
         &mut accounts,
-        pass.session.as_ref().map(|(a, _)| a.uuid.as_str()),
+        pass.session.as_ref().map(|(a, _)| a.key()),
     );
     if let Err(e) = accounts.save_renewed() {
         log_line(format_args!("Horizon: the accounts are not saved: {e}"));
@@ -3240,7 +3374,7 @@ pub fn session_for_game_as(game_home: &Path, who: &str) -> Result<GameSession, S
     let env = split_sessions(
         game_home,
         &mut accounts,
-        pass.session.as_ref().map(|(a, _)| a.uuid.as_str()),
+        pass.session.as_ref().map(|(a, _)| a.key()),
     );
     if let Err(e) = accounts.save_renewed() {
         log_line(format_args!("Horizon: the accounts are not saved: {e}"));
@@ -3273,6 +3407,7 @@ fn session_file(game_home: &Path, pass: Launch, env: Vec<(&'static str, String)>
         ..GameSession::default()
     };
     if let Some((account, secrets)) = pass.session {
+        out.name = account.is_tlauncher().then(|| account.name.clone());
         match launch_session_file(&game_home.join("sessions"), &account, &secrets) {
             Ok(file) => out.file = Some(file),
             Err(e) => out.offline = Some(e),
@@ -3284,11 +3419,11 @@ fn session_file(game_home: &Path, pass: Launch, env: Vec<(&'static str, String)>
 fn split_sessions(
     game_home: &Path,
     accounts: &mut Accounts,
-    playing: Option<&str>,
+    playing: Option<String>,
 ) -> Vec<(&'static str, String)> {
     if splitscreen_on(game_home) {
         // The launch may override the saved player.
-        let selected = std::mem::replace(&mut accounts.selected, playing.map(str::to_owned));
+        let selected = std::mem::replace(&mut accounts.selected, playing);
         let env = account_sessions(
             &Endpoints::live(),
             client_id().as_deref(),
@@ -3348,7 +3483,7 @@ fn account_sessions_until(
     let others: Vec<Account> = accounts
         .accounts
         .iter()
-        .filter(|a| Some(&a.uuid) != accounts.selected.as_ref())
+        .filter(|a| Some(a.key()) != accounts.selected)
         .cloned()
         .collect();
     let mut list = Vec::new();
@@ -3362,7 +3497,8 @@ fn account_sessions_until(
             store,
             Some(deadline.saturating_duration_since(Instant::now())),
         );
-        let Some(secrets) = secrets_in(store, &account.uuid) else {
+        let key = account.key();
+        let Some(secrets) = secrets_in(store, &key) else {
             list.push(skipped("Sign in again in the launcher."));
             continue;
         };
@@ -3404,7 +3540,7 @@ fn account_sessions_until(
         // silently stop being offered next launch.
         let after = serde_json::to_string(&secrets).ok();
         if let (true, Some(text)) = (after != before, after) {
-            if let Err(e) = store.set(&uuid, &text) {
+            if let Err(e) = store.set(&key, &text) {
                 let said = unsaved_notice(&partner_name, &e.to_string());
                 log_line(format_args!("Horizon: {said}"));
                 note_unsaved(said);
@@ -3458,17 +3594,27 @@ fn java_player_with(
     accounts: &mut Accounts,
 ) -> Result<crate::java_launch::Player, String> {
     let pass = launch(ep, client_id, store, accounts).map_err(|e| e.to_string())?;
+    // Mojang's game takes a Microsoft session only: TLauncher accounts never play it.
+    let microsoft = |found: &(Account, Secrets)| found.0.provider == Provider::Microsoft;
     let kept = || {
         let order = accounts.selected().into_iter().chain(&accounts.accounts);
         order
             .into_iter()
-            .find_map(|a| Some((a.clone(), secrets_in(store, &a.uuid).filter(|s| s.owns)?)))
+            .filter(|a| a.provider == Provider::Microsoft)
+            .find_map(|a| Some((a.clone(), secrets_in(store, &a.key()).filter(|s| s.owns)?)))
     };
     let (account, secrets) = pass
         .session
-        .or(pass.owner)
+        .filter(microsoft)
+        .or(pass.owner.filter(microsoft))
         .or_else(kept)
-        .ok_or_else(|| NoOwner::default().to_string())?;
+        .ok_or_else(|| {
+            if accounts.accounts.iter().any(Account::is_tlauncher) {
+                JAVA_NEEDS_MICROSOFT.to_string()
+            } else {
+                NoOwner::default().to_string()
+            }
+        })?;
     Ok(crate::java_launch::Player {
         name: account.name,
         uuid: account.uuid,

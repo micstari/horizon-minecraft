@@ -313,6 +313,7 @@ impl Launcher {
             pending_recheck: None,
             sign_in: None,
             sign_in_state: None,
+            tlauncher: tlauncher_form::TlauncherForm::new(cx),
             keychain: None,
             owner: None,
             owner_screen_open: false,

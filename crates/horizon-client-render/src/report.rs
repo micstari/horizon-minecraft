@@ -218,7 +218,8 @@ pub fn send_report(request: &AbuseReportRequest) -> Result<(), String> {
     let url = auth::endpoint(&doc, "player", "sendReport")
         .ok_or("the discovery document has no sendReport endpoint".to_owned())?;
     let body = serde_json::to_string(request).map_err(|e| e.to_string())?;
-    submit_report(&url, session.access_token(), &body)
+    let token = session.access_token().ok_or("no signed-in account")?;
+    submit_report(&url, token, &body)
 }
 
 /// The POST itself, split from `send_report`'s assembly: no globals, so the

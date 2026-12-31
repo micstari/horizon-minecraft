@@ -857,6 +857,29 @@ impl Launcher {
             action,
             &t,
         ));
+        if !self.tlauncher_form_shown() {
+            return (rows, n);
+        }
+        n += 1;
+        let form = self.tlauncher_form_view(cx);
+        rows = rows.child(index_row(
+            n,
+            tr("TLauncher account").to_string(),
+            Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(tr(
+                        "Plays singleplayer and LAN with a TLauncher account; it cannot join \
+                         online-mode servers.",
+                    ))
+                    .child(form)
+                    .into_any_element(),
+            ),
+            None,
+            &t,
+        ));
         (rows, n)
     }
 
@@ -868,8 +891,9 @@ impl Launcher {
         let mut n = 0;
         let selected = self.accounts.selected.clone();
         for (i, a) in self.accounts.accounts.clone().into_iter().enumerate() {
-            let plays = selected.as_ref() == Some(&a.uuid);
+            let plays = selected.as_ref() == Some(&a.key());
             let uuid = a.uuid.clone();
+            let key = a.key();
             let mut actions = div().flex().gap(px(4.));
             // No "Play offline" button: clearing the selection means the first
             // account (see `launch_for_game`), so it played online as that
@@ -935,14 +959,15 @@ impl Launcher {
                     let Some(generation) = this.begin_auth_job(&uuid) else {
                         return;
                     };
-                    let (tx, uuid) = (this.tx.clone(), uuid.clone());
+                    // Its secrets are under its key (TLauncher's are not under the UUID).
+                    let (tx, uuid, key) = (this.tx.clone(), uuid.clone(), key.clone());
                     std::thread::spawn(move || {
                         let _ = tx.send(Msg::AccountProgress(
                             uuid.clone(),
                             generation,
                             account::session::Phase::SigningOut,
                         ));
-                        let result = Accounts::sign_out(account::store(), &uuid)
+                        let result = Accounts::sign_out(account::store(), &key)
                             .map(|accounts| accounts.has_owner(account::store()));
                         let _ = tx.send(Msg::AccountRemoved(uuid, generation, result));
                     });
@@ -958,10 +983,11 @@ impl Launcher {
                 a.name.clone(),
                 Some(
                     div()
-                        .child(tr(if plays {
-                            "Microsoft account · plays"
-                        } else {
-                            "Microsoft account"
+                        .child(tr(match (a.is_tlauncher(), plays) {
+                            (true, true) => "TLauncher account · plays",
+                            (true, false) => "TLauncher account",
+                            (false, true) => "Microsoft account · plays",
+                            (false, false) => "Microsoft account",
                         }))
                         .child(account_status_line(status, progress, &t))
                         .when(!busy, |row| {
@@ -990,6 +1016,8 @@ impl Launcher {
         let action = |id: &'static str, label: &'static str, keep: bool, cx: &mut Context<Self>| {
             let item = button(id, label, Kind::Secondary, &t);
             let uuid = player.uuid.clone();
+            // Its secrets are under its key (TLauncher's are not under the UUID).
+            let key = player.key();
             if pending || self.auth_busy.contains_key(&uuid) {
                 return disabled(item);
             }
@@ -1001,16 +1029,16 @@ impl Launcher {
                     return;
                 };
                 this.storage_note = Some((uuid.clone(), None));
-                let (tx, uuid) = (this.tx.clone(), uuid.clone());
+                let (tx, uuid, key) = (this.tx.clone(), uuid.clone(), key.clone());
                 std::thread::spawn(move || {
                     let store = account::store();
-                    let message = match store.keep_for_game_mode(&uuid, keep) {
+                    let message = match store.keep_for_game_mode(&key, keep) {
                         Err(error) => error,
                         Ok(()) if keep => tr("Saved for Game Mode.").into(),
                         Ok(()) => tr("Using the default keyring policy.").into(),
                     };
                     // A wallet deletion warning can also mean the file was saved.
-                    let status = account::session::status(store, &uuid);
+                    let status = account::session::status(store, &key);
                     let _ = tx.send(Msg::AccountStorage(uuid, generation, message, status));
                 });
                 cx.notify();
@@ -1046,10 +1074,10 @@ impl Launcher {
         let t = self.theme;
         let configured = account::client_id().is_some();
         let busy = matches!(
-            self.sign_in_state,
+            self.microsoft_sign_in(),
             Some(SignInState::Starting | SignInState::Code(_) | SignInState::Working(_))
         );
-        let detail = match &self.sign_in_state {
+        let detail = match self.microsoft_sign_in() {
             _ if !configured => div().child(tr(account::NOT_CONFIGURED)),
             Some(SignInState::Starting) => div().child(tr("Asking Microsoft…")),
             Some(SignInState::Working(phase)) => div().child(tr(phase.label())),
@@ -1104,7 +1132,7 @@ impl Launcher {
             None if self.accounts.accounts.is_empty() => div().child(tr(
                 "Horizon needs a Microsoft account that owns Minecraft: Java Edition, like other launchers. It also plays online servers with your name and skin.",
             )),
-            None => div().child(tr("Add another account.")),
+            None => div().child(self.one_account_note().unwrap_or_default()),
         };
         let detail = if let Some(target) = &self.sign_in_target {
             div()
@@ -1130,7 +1158,7 @@ impl Launcher {
         };
         let action = if !configured {
             None
-        } else if matches!(self.sign_in_state, Some(SignInState::Code(_))) {
+        } else if matches!(self.microsoft_sign_in(), Some(SignInState::Code(_))) {
             Some(
                 div()
                     .flex()
@@ -1168,6 +1196,9 @@ impl Launcher {
                     }))
                     .into_any_element(),
             )
+        } else if self.sign_in_target.is_none() && self.the_one_account().is_some() {
+            // One account per launcher: no Sign in while it is here.
+            None
         } else {
             let target = self.sign_in_target.as_ref().map(|a| a.uuid.clone());
             let targeted = target.is_some();

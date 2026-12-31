@@ -18,6 +18,7 @@ pub enum Phase {
     Profile,
     Saving,
     SigningOut,
+    Tlauncher,
 }
 
 impl Phase {
@@ -35,6 +36,7 @@ impl Phase {
             Self::Profile => "Loading Minecraft profile…",
             Self::Saving => "Saving sign-in…",
             Self::SigningOut => "Signing out…",
+            Self::Tlauncher => "Signing in to TLauncher…",
         }
     }
 }
@@ -96,7 +98,7 @@ impl Status {
         }
     }
 
-    fn from_secrets(secrets: Option<&Secrets>) -> Self {
+    pub(super) fn from_secrets(secrets: Option<&Secrets>) -> Self {
         let state = match secrets {
             None => State::SignInRequired,
             Some(s) if s.sign_in_required => State::SignInRequired,
@@ -112,6 +114,9 @@ impl Status {
         status.message = match state {
             State::SignInRequired if cfg!(target_os = "macos") && secrets.is_none() => {
                 mac_sign_in_again().into()
+            }
+            State::SignInRequired if secrets.is_some_and(|s| s.provider == Provider::Tlauncher) => {
+                "Sign in again in the launcher.".into()
             }
             State::SignInRequired => "Sign in again in your browser.".into(),
             State::OwnershipRequired => {
@@ -437,7 +442,7 @@ pub(super) fn refresh_account_tracked(
         progress(Phase::Queued);
         let _operation = lock(store)?;
         progress(Phase::Keychain);
-        let Some(secrets) = read(store, &account.uuid)? else {
+        let Some(secrets) = read(store, &account.key())? else {
             return Ok(Status::from_secrets(None));
         };
         let before =
@@ -451,7 +456,7 @@ pub(super) fn refresh_account_tracked(
                     if saved
                         .accounts
                         .iter()
-                        .any(|a| a.uuid == renewed.uuid && *a != renewed)
+                        .any(|a| a.key() == renewed.key() && *a != renewed)
                     {
                         saved.update(renewed);
                         profile_changed = saved.save_to(accounts).is_ok();
@@ -473,7 +478,7 @@ pub(super) fn refresh_account_tracked(
         if before != after {
             progress(Phase::Saving);
         }
-        if before != after && store.set(&account.uuid, &after).is_err() {
+        if before != after && store.set(&account.key(), &after).is_err() {
             status.state = State::Retry;
             status.message = if cfg!(target_os = "macos") {
                 crate::i18n::tr("Could not save the sign-in. Check the launcher folder.").into()
@@ -523,13 +528,18 @@ pub(super) fn join_server_with(
     accounts: &Path,
     server_id: &str,
 ) -> Result<(), String> {
+    // TLauncher has no session service: Mojang's would refuse its token, which never leaves the
+    // launcher.
+    if account.provider == Provider::Tlauncher {
+        return Err(tlauncher::NO_ONLINE_MODE.into());
+    }
     let status = refresh_account(ep, client_id, store, account, accounts, true, &|_| {});
     if status.state != State::Ready {
         return Err(status.message);
     }
     let secrets = {
         let _operation = lock(store)?;
-        read(store, &account.uuid)?.ok_or("Sign in with a Minecraft account first.")?
+        read(store, &account.key())?.ok_or("Sign in with a Minecraft account first.")?
     };
     let body = json!({
         "accessToken": secrets.minecraft_token,

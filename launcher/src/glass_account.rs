@@ -48,7 +48,14 @@ impl Launcher {
                     {
                         (Tone::Off, tr(status.label()))
                     }
-                    _ => (Tone::Live, tr("Microsoft account · online servers too")),
+                    _ => (
+                        Tone::Live,
+                        tr(if a.is_tlauncher() {
+                            "TLauncher account · singleplayer and LAN"
+                        } else {
+                            "Microsoft account · online servers too"
+                        }),
+                    ),
                 },
             ),
             None => (
@@ -104,6 +111,9 @@ impl Launcher {
     /// The Microsoft card: the accounts signed in here, then adding one (the mockup's card).
     fn glass_microsoft_card(&mut self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
+        let tlauncher = self
+            .tlauncher_form_shown()
+            .then(|| self.tlauncher_form_view(cx));
         let has_accounts = !self.accounts.accounts.is_empty();
         let (rows, _) = if has_accounts {
             ui::flat_rows(|| self.microsoft_rows(cx))
@@ -112,15 +122,15 @@ impl Launcher {
         };
         let (title, detail, action) = self.sign_in_parts(cx);
         let configured = account::client_id().is_some();
-        let idle = self.sign_in_state.is_none()
-            || matches!(self.sign_in_state, Some(SignInState::Done(_)));
+        let idle = self.microsoft_sign_in().is_none()
+            || matches!(self.microsoft_sign_in(), Some(SignInState::Done(_)));
         let first = !has_accounts && self.sign_in_target.is_none();
         let heading = if first {
             tr("Play online with your Microsoft account").to_string()
         } else {
             title
         };
-        let note: AnyElement = if first && configured && self.sign_in_state.is_none() {
+        let note: AnyElement = if first && configured && self.microsoft_sign_in().is_none() {
             div()
                 .child(tr(
                     "Sign in with the account that owns Minecraft: Java Edition. Your name and \
@@ -132,7 +142,10 @@ impl Launcher {
         };
         // Adding an account is the mockup's white button; signing one in again, the code,
         // the waiting and a needed restart keep their own buttons.
-        let adds = idle && self.sign_in_target.is_none() && !self.sign_in_needs_restart();
+        let adds = idle
+            && self.sign_in_target.is_none()
+            && !self.sign_in_needs_restart()
+            && self.the_one_account().is_none();
         let button: Option<AnyElement> = if configured && adds {
             Some(
                 keyboard(
@@ -204,5 +217,7 @@ impl Launcher {
                         )),
                 )
             })
+            // TLauncher accounts, beside Microsoft's: singleplayer and LAN.
+            .children(tlauncher.map(|form| div().mt(px(20.)).child(form)))
     }
 }

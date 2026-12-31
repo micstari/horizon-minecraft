@@ -26,14 +26,16 @@ pub(super) fn marked(text: &str, keep: bool) -> Result<String, String> {
 impl Layered {
     /// Hold the same operation lock as Play, refresh and sign-out, then the
     /// hand-back lock. Never hold the file lock over a wallet prompt.
+    /// `uuid`: the account's key ([`Account::key`]): its UUID, or `tl<uuid>` for TLauncher.
     pub(super) fn choose(&self, uuid: &str, keep: bool, path: &Path) -> Result<(), String> {
         let _operation = session::lock(self)?;
-        if uuid.len() != 32
-            || !uuid.bytes().all(|b| b.is_ascii_hexdigit())
+        let hex = uuid.strip_prefix("tl").unwrap_or(uuid);
+        if hex.len() != 32
+            || !hex.bytes().all(|b| b.is_ascii_hexdigit())
             || !Accounts::read_from(path)?
                 .accounts
                 .iter()
-                .any(|a| a.uuid == uuid)
+                .any(|a| a.key() == uuid)
         {
             return Err(tr("That account isn't signed in.").into());
         }

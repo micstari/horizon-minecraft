@@ -28,7 +28,8 @@ impl Game<'_> {
     /// This player's account: a splitscreen player's own, else the game's (P1's).
     pub(super) fn auth_body(&self) -> Option<std::sync::Arc<horizon_client::auth::AuthSession>> {
         match self.options.split_guest {
-            true => self.split_auth.clone(),
+            // A sessionless one (a TLauncher account) plays as offline: no service is asked.
+            true => self.split_auth.clone().filter(|a| !a.sessionless()),
             false => horizon_client::auth::current(),
         }
     }

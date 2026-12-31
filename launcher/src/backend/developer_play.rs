@@ -88,6 +88,9 @@ pub fn client_leaving_unsaved(
     let mut recheck = None;
     if let Some(session) = session {
         recheck = session.recheck;
+        if let Some(name) = session.name {
+            cmd.arg("--name").arg(name);
+        }
         if let Some(file) = session.file {
             cmd.arg("--session-file").arg(file);
         }

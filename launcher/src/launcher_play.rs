@@ -1069,10 +1069,12 @@ impl Launcher {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let store = account::store();
-            let uuids: Vec<String> = jobs.iter().map(|(a, _)| a.uuid.clone()).collect();
-            let generations: HashMap<String, u64> = jobs
+            // Each account's secrets are under its key (TLauncher's are not under the UUID); its
+            // progress and status are still said under its UUID.
+            let keys: Vec<String> = jobs.iter().map(|(a, _)| a.key()).collect();
+            let generations: HashMap<String, (String, u64)> = jobs
                 .iter()
-                .map(|(a, generation)| (a.uuid.clone(), *generation))
+                .map(|(a, generation)| (a.key(), (a.uuid.clone(), *generation)))
                 .collect();
             for (account, generation) in &jobs {
                 let _ = tx.send(Msg::AccountProgress(
@@ -1081,17 +1083,17 @@ impl Launcher {
                     account::session::Phase::Keychain,
                 ));
             }
-            let statuses =
-                account::session::statuses_with_progress(store, &uuids, &|uuid, phase| {
-                    if let Some(&generation) = generations.get(uuid) {
-                        let _ = tx.send(Msg::AccountProgress(uuid.to_string(), generation, phase));
-                    }
-                });
+            let statuses = account::session::statuses_with_progress(store, &keys, &|key, phase| {
+                if let Some((uuid, generation)) = generations.get(key) {
+                    let _ = tx.send(Msg::AccountProgress(uuid.clone(), *generation, phase));
+                }
+            });
             let now = account::session::now_secs();
             for ((account, generation), status) in jobs.into_iter().zip(statuses) {
                 if renew_due && account::session::renew_ahead(&status, now) {
                     let renewal_tx = tx.clone();
                     let uuid = account.uuid.clone();
+                    let key = account.key();
                     let progress_uuid = account.uuid.clone();
                     let fallback_uuid = account.uuid.clone();
                     let fallback = account::session::Refreshed {
@@ -1109,7 +1111,7 @@ impl Launcher {
                                 ));
                             };
                             let refreshed = match account::session::refresh_with_progress_tracked(
-                                &uuid, &progress,
+                                &key, &progress,
                             ) {
                                 Ok(refreshed) => refreshed,
                                 Err(_) => account::session::Refreshed {
@@ -1169,7 +1171,12 @@ impl Launcher {
                 Err(_) => Msg::AccountStatus(
                     uuid.clone(),
                     generation,
-                    account::session::status(account::store(), &uuid),
+                    account::session::status(account::store(), &{
+                        // Its secrets are under its key (TLauncher's are not under the UUID).
+                        Accounts::load()
+                            .find(&uuid)
+                            .map_or(uuid.clone(), |a| a.key())
+                    }),
                 ),
             };
             let _ = tx.send(message);
@@ -1240,7 +1247,13 @@ impl Launcher {
 
     pub(crate) fn re_sign_in(&mut self, uuid: &str) {
         if let Some(account) = self.accounts.find(uuid).cloned() {
-            self.begin_sign_in(Some(account));
+            if account.is_tlauncher() {
+                // TLauncher signs in with its password again, in its own form.
+                self.cancel_sign_in();
+                self.open_tlauncher_form(Some(&account.name));
+            } else {
+                self.begin_sign_in(Some(account));
+            }
         }
     }
 
@@ -1287,6 +1300,7 @@ impl Launcher {
         self.sign_in_state = None;
         self.sign_in_target = None;
         self.sign_in_restart_failed = None;
+        self.tlauncher.active = false;
     }
 
     pub(crate) fn choose_folder(&mut self, cx: &mut Context<Self>) {

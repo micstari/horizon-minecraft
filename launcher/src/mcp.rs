@@ -60,6 +60,7 @@ fn session_tools() -> Value {
         { "name":"play_isolated", "description":"Run an installed Horizon build in a fresh windowless single-player home. Includes native mods compiled into the build. No personal packs, saves or launch commands. Pins game_* to that client for this MCP connection, even after a failed start. Stop with game_quit.", "inputSchema":isolated_schema() },
         { "name": "account_list", "description": "The Microsoft accounts signed in to the launcher (names and UUIDs, never tokens), which one the game plays as (none = the first), and how a sign-in started with account_sign_in is going. CLI: horizon-launcher account list", "inputSchema": none },
         { "name": "account_sign_in", "description": "Start signing in a Microsoft account: returns a link and a code the player enters in their browser. The sign-in finishes in the background; check it with account_list. Only when the player asks to sign in. CLI: horizon-launcher account sign-in", "inputSchema": none },
+        { "name": "account_sign_in_tlauncher", "description": "TLauncher accounts can't be signed in over MCP: the sign-in takes the account's password, which MCP calls must never carry. Always refuses; the player signs in from the launcher's window or with horizon-launcher account tlauncher", "inputSchema": none },
     ])
 }
 
@@ -434,10 +435,11 @@ impl Session {
                     SignInState::Done(Err(e)) => json!({ "state": "failed", "error": e }),
                 });
                 let store = account::store();
-                let uuids: Vec<String> = accounts.accounts.iter().map(|a| a.uuid.clone()).collect();
-                let statuses = account::session::statuses(store, &uuids);
+                // Each account's secrets are under its key (TLauncher's are not under the UUID).
+                let keys: Vec<String> = accounts.accounts.iter().map(|a| a.key()).collect();
+                let statuses = account::session::statuses(store, &keys);
                 Ok(serde_json::to_string_pretty(&json!({
-                    "accounts": accounts.accounts.iter().zip(statuses).map(|(a, status)| json!({ "name": a.name, "uuid": a.uuid, "authentication": status })).collect::<Vec<_>>(),
+                    "accounts": accounts.accounts.iter().zip(statuses).map(|(a, status)| json!({ "name": a.name, "uuid": a.uuid, "provider": a.provider, "authentication": status })).collect::<Vec<_>>(),
                     "plays_as": accounts.selected().map(|a| a.name.clone()),
                     "sign_in_configured": account::client_id().is_some(),
                     // Sign-ins outlast the launcher: in the keychain, or in the secrets file
@@ -450,6 +452,8 @@ impl Session {
                 }))
                 .unwrap())
             }
+            // A TLauncher sign-in takes the account's password, which no MCP call may carry.
+            "account_sign_in_tlauncher" => Err("TLauncher sign-in needs your password, which MCP calls must never carry: sign in from the launcher's window or the terminal (horizon-launcher account tlauncher).".into()),
             "account_sign_in" => {
                 account::client_id().ok_or(account::NOT_CONFIGURED)?;
                 if let Some(s) = self.sign_in.take() {
