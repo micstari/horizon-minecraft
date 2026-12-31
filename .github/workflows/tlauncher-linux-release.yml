@@ -8,6 +8,11 @@ on:
     branches: [tlauncher-release]
   # A release from any branch, main included: Actions -> tlauncher release -> Run workflow.
   workflow_dispatch:
+    inputs:
+      tag:
+        description: An existing release to fill in (its files and notes are replaced) instead of a new one
+        required: false
+        default: ''
   # Every job but the release itself, for a pull request that changes this workflow.
   pull_request:
     paths: [.github/workflows/tlauncher-linux-release.yml]
@@ -24,7 +29,9 @@ jobs:
         include:
           - { name: linux-x86_64, os: ubuntu-22.04, binary: horizon-launcher, asset: horizon-launcher-linux-x86_64.tar.gz }
           - { name: windows-x64, os: windows-latest, binary: horizon-launcher.exe, asset: horizon-launcher-windows-x64.zip, setup: horizon-launcher-setup.exe, rustflags: -C target-feature=+crt-static }
-          - { name: macos-arm64, os: macos-15, mac: true, mac_arch: arm64, binary: horizon-launcher }
+          # macos-14 (also Apple Silicon) while the game takes macos-15: two runner pools, so one busy pool
+          # doesn't hold both back (GitHub cancels a job no runner takes within 15 minutes).
+          - { name: macos-arm64, os: macos-14, mac: true, mac_arch: arm64, binary: horizon-launcher }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
@@ -258,6 +265,7 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           cd up
@@ -271,7 +279,7 @@ jobs:
           for p in linux-x86_64 linux-arm64; do
             ls | grep -q "horizon-server-$p" || missing="$missing server-$p"
           done
-          tag="tlauncher-$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
+          tag="${INPUT_TAG:-tlauncher-$(date -u +%Y%m%d)-${GITHUB_SHA::7}}"
           {
             echo "Unofficial build of the Horizon launcher with TLauncher accounts, for Linux x86_64, Windows x64 and macOS on Apple Silicon, plus a standalone Linux server (x86_64 and arm64)."
             echo
@@ -294,4 +302,12 @@ jobs:
             echo "Unsigned: Windows SmartScreen and macOS Gatekeeper warn (macOS: right-click → Open). No Microsoft sign-in in this build (it needs Horizon's own app ID). TLauncher accounts can't join online-mode servers."
             if [ -n "$missing" ]; then echo; echo "Not in this release (the build didn't finish):$missing"; fi
           } > "$RUNNER_TEMP/notes.md"
-          gh release create "$tag" ./* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Horizon launcher with TLauncher accounts ($(date -u +%Y-%m-%d))" --notes-file "$RUNNER_TEMP/notes.md"
+          if [ -n "${INPUT_TAG:-}" ]; then
+            # Fill in an existing release: this run's files replace those of the same name (SHA256SUMS
+            # included, which covers this run's files), and the notes say what this run built.
+            gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null || { echo "::error::no release $tag"; exit 1; }
+            gh release upload "$tag" ./* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            gh release create "$tag" ./* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Horizon launcher with TLauncher accounts ($(date -u +%Y-%m-%d))" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
