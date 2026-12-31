@@ -29,9 +29,8 @@ jobs:
         include:
           - { name: linux-x86_64, os: ubuntu-22.04, binary: horizon-launcher, asset: horizon-launcher-linux-x86_64.tar.gz }
           - { name: windows-x64, os: windows-latest, binary: horizon-launcher.exe, asset: horizon-launcher-windows-x64.zip, setup: horizon-launcher-setup.exe, rustflags: -C target-feature=+crt-static }
-          # macos-14 (also Apple Silicon) while the game takes macos-15: two runner pools, so one busy pool
-          # doesn't hold both back (GitHub cancels a job no runner takes within 15 minutes).
-          - { name: macos-arm64, os: macos-14, mac: true, mac_arch: arm64, binary: horizon-launcher }
+          # macos-latest: GitHub's current Apple Silicon image, so a retired version label can't stop it.
+          - { name: macos-arm64, os: macos-latest, mac: true, mac_arch: arm64, binary: horizon-launcher }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
@@ -107,7 +106,7 @@ jobs:
         include:
           - { name: linux-x86_64, os: ubuntu-22.04 }
           - { name: windows-x64, os: windows-latest, exe: .exe, rustflags: -C target-feature=+crt-static }
-          - { name: macos-arm64, os: macos-15, mac: true }
+          - { name: macos-arm64, os: macos-latest, mac: true }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     env:
@@ -270,16 +269,27 @@ jobs:
           set -euo pipefail
           cd up
           [ -n "$(ls)" ] || { echo "::error::nothing built"; exit 1; }
-          sha256sum * > SHA256SUMS && ls -l && cat SHA256SUMS
+          tag="${INPUT_TAG:-tlauncher-$(date -u +%Y%m%d)-${GITHUB_SHA::7}}"
+          sha256sum * > "$RUNNER_TEMP/new.sums"
+          # Filling in a release: the files this run didn't build stay, so do their checksums, and they count
+          # as present below.
+          : > "$RUNNER_TEMP/kept.txt"
+          if [ -n "${INPUT_TAG:-}" ]; then
+            gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -vx SHA256SUMS > "$RUNNER_TEMP/kept.txt" || true
+            if gh release download "$tag" --repo "$GITHUB_REPOSITORY" -p SHA256SUMS -O "$RUNNER_TEMP/old.sums" 2>/dev/null; then
+              awk 'NR==FNR { built[$2]; next } !($2 in built)' "$RUNNER_TEMP/new.sums" "$RUNNER_TEMP/old.sums" >> "$RUNNER_TEMP/new.sums"
+            fi
+          fi
+          sort -k2 "$RUNNER_TEMP/new.sums" > SHA256SUMS && ls -l && cat SHA256SUMS
+          present=$( { ls; cat "$RUNNER_TEMP/kept.txt"; } )
           missing=""
           for p in linux-x86_64 windows-x64 macos-arm64; do
-            ls | grep -q "horizon-client-tlauncher-$p" || missing="$missing game-$p"
-            ls | grep -q "horizon-launcher-$p" || missing="$missing launcher-$p"
+            grep -q "horizon-client-tlauncher-$p" <<< "$present" || missing="$missing game-$p"
+            grep -q "horizon-launcher-$p" <<< "$present" || missing="$missing launcher-$p"
           done
           for p in linux-x86_64 linux-arm64; do
-            ls | grep -q "horizon-server-$p" || missing="$missing server-$p"
+            grep -q "horizon-server-$p" <<< "$present" || missing="$missing server-$p"
           done
-          tag="${INPUT_TAG:-tlauncher-$(date -u +%Y%m%d)-${GITHUB_SHA::7}}"
           {
             echo "Unofficial build of the Horizon launcher with TLauncher accounts, for Linux x86_64, Windows x64 and macOS on Apple Silicon, plus a standalone Linux server (x86_64 and arm64)."
             echo
