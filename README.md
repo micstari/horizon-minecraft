@@ -56,6 +56,53 @@
 - **Your own copy of Minecraft: Java Edition.** Horizon ships no Minecraft files. Sign in with a Microsoft account that owns Java Edition. The launcher can reuse a 26.4.1 installation or download the files it needs from Mojang.
 - **Windows, macOS or Linux:** Windows on x64 or ARM64, macOS 12 or later, Linux on x86-64.
 
+<h2 align="center">Host a server on Linux (TLauncher / offline accounts)</h2>
+
+The standalone server runs on Linux x86_64 and arm64 with glibc 2.35 or newer (Ubuntu 22.04, Debian 12 and later). One script does the whole setup: it downloads the server from this fork's [latest release](https://github.com/micstari/horizon-minecraft/releases/latest) (checked against `SHA256SUMS`), puts the game files in place, creates the server in offline mode with the whitelist on, and starts it once to check it works. Run it again any time: finished steps are skipped.
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/micstari/horizon-minecraft/main/packaging/server/setup-tlauncher.sh
+bash setup-tlauncher.sh --accept-eula --player YourName --op YourName
+# more players, another folder, start at login:
+bash setup-tlauncher.sh --accept-eula --player Alex --player Sam --op Alex --world survival --dir ~/mc --service
+```
+
+`--accept-eula` accepts [Minecraft's EULA](https://aka.ms/MinecraftEULA); `bash setup-tlauncher.sh --help` lists every option. Then:
+
+```sh
+cd ~/horizon-server
+./horizon-server run                          # in the foreground; Ctrl-C stops it
+./horizon-server start                        # or in the background: status, logs -f, stop
+./horizon-server cmd whitelist add Friend     # let another player in
+```
+
+Players connect to `<your IP>:25565`. Offline mode lets anyone use any name, so keep the whitelist on.
+
+**Game files.** Horizon reads Minecraft's data from your own copy of the game and never downloads it. The script reuses files the Horizon launcher already prepared, or prepares them from Minecraft 26.4.1 installed with the official launcher (played once; `--minecraft-dir PATH` if it isn't in `~/.minecraft`). That needs Java 25 (`--download-java` fetches one into the server folder) and Mojang's free `server.jar`, which the script downloads. Prepared the files on another computer? Copy the folder over and pass `--resources PATH`.
+
+<details>
+<summary>The same setup by hand</summary>
+
+```sh
+ARCH=x86_64                                   # or arm64 (uname -m says aarch64)
+curl -fLO https://github.com/micstari/horizon-minecraft/releases/latest/download/horizon-server-linux-$ARCH.tar.gz
+curl -fLO https://github.com/micstari/horizon-minecraft/releases/latest/download/SHA256SUMS
+grep " horizon-server-linux-$ARCH.tar.gz$" SHA256SUMS | sha256sum -c
+tar xzf horizon-server-linux-$ARCH.tar.gz && cd horizon-server-linux-$ARCH
+
+# Game files: copy a prepared 26.4.1 folder (the Horizon launcher keeps one in
+# ~/.local/share/horizon-launcher/versions/<release>/.local/horizon-client/26.4.1) ...
+cp -a /path/to/prepared/26.4.1 resources
+# ... or prepare them from your official-launcher Minecraft 26.4.1 (needs Java 25):
+curl -fLo server.jar "$(tr -d '\n' < ~/.minecraft/versions/26.4.1/26.4.1.json | grep -o '"server": *{[^}]*}' | grep -o 'https://[^"]*')"
+./horizon-prepare --prepare --server-jar server.jar --output resources
+
+./horizon-server init --eula --offline --whitelist --player YourName --op YourName --yes
+./horizon-server run
+```
+
+</details>
+
 <h2 align="center">Made by the Horizon Team</h2>
 
 <table align="center">
