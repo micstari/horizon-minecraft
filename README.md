@@ -81,6 +81,30 @@ Players connect to `<your IP>:25565`. Offline mode lets anyone use any name, so 
 **Game files.** Horizon reads Minecraft's data from your own copy of the game and never downloads it. The script reuses files the Horizon launcher already prepared, or prepares them from Minecraft 26.4.1 installed with the official launcher (played once; `--minecraft-dir PATH` if it isn't in `~/.minecraft`). That needs Java 25 (`--download-java` fetches one into the server folder) and Mojang's free `server.jar`, which the script downloads. Prepared the files on another computer? Copy the folder over and pass `--resources PATH`.
 
 <details>
+<summary>Bring a world from a Java (vanilla) server</summary>
+
+Horizon reads vanilla worlds as they are: nothing to convert. Back up the old server folder first.
+
+```sh
+cp -a ~/old-java-server ~/old-java-server.backup
+
+# Either run Horizon in the old server folder: the world, server.properties, whitelist.json and ops.json stay
+cd ~/horizon-server
+./horizon-server --dir ~/old-java-server init --eula --offline --whitelist --player YourName --op YourName --yes
+ln -s ~/horizon-server/resources ~/old-java-server/resources
+./horizon-server --dir ~/old-java-server run
+
+# Or copy only the world into an existing Horizon server (stopped), then set name = "world" under [world] in server.toml
+cp -a ~/old-java-server/world ~/horizon-server/world
+```
+
+- `init` keeps the world that `level-name` in the old `server.properties` names (usually `world`) and imports that file's settings.
+- Player inventories and positions carry over only if the old server also had `online-mode=false`. An online-mode server stored them under Microsoft account IDs, so in offline mode players start with empty inventories, though builds and chests stay.
+- The world must be from Minecraft 26.4.1 or older; older worlds are upgraded when they load (hence the backup). Paper or Spigot plugins and their data don't carry over.
+
+</details>
+
+<details>
 <summary>The same setup by hand</summary>
 
 ```sh
